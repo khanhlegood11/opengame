@@ -110,8 +110,8 @@ describe('editor language resources', () => {
     }
   });
 
-  it('offers the eleven requested languages and a complete vocabulary in each dictionary', () => {
-    expect(languages.map(language => language.locale)).toEqual(['en', 'zh-CN', 'ja', 'ko', 'de', 'fr', 'ru', 'es', 'pt-BR', 'it', 'tr']);
+  it('offers every requested language and a complete vocabulary in each dictionary', () => {
+    expect(languages.map(language => language.locale)).toEqual(['en', 'zh-CN', 'vi', 'ja', 'ko', 'de', 'fr', 'ru', 'es', 'pt-BR', 'it', 'tr']);
     const keys = Object.keys(dictionaries['zh-CN']).sort();
     for (const [locale, dictionary] of Object.entries(dictionaries)) {
       expect(Object.keys(dictionary).sort(), locale).toEqual(keys);

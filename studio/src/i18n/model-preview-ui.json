@@ -4,6 +4,11 @@
     "Drag to orbit. Scroll or pinch to zoom.": "拖动可旋转视角，滚动或双指捏合可缩放。",
     "Preview requires a GLB with embedded buffers and textures.": "预览需要使用内嵌缓冲区和纹理的 GLB 文件。"
   },
+  "vi": {
+    "Animation position": "Vị trí animation",
+    "Drag to orbit. Scroll or pinch to zoom.": "Kéo để quay quanh. Cuộn hoặc pinch để phóng to.",
+    "Preview requires a GLB with embedded buffers and textures.": "Bản xem trước cần GLB có buffer và texture nội trú."
+  },
   "ja": {
     "Animation position": "アニメーションの再生位置",
     "Drag to orbit. Scroll or pinch to zoom.": "ドラッグで回転、スクロールまたはピンチで拡大・縮小できます。",

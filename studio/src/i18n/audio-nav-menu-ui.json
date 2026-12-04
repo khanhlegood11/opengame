@@ -10,6 +10,17 @@
     "Crisp foley, transitions and sound cues on demand": "即刻生成清脆拟音、转场与界面音效",
     "Open in Audio workspace with this model selected": "在音频工作区中使用此模型创作"
   },
+  "vi": {
+    "NEW": "MỚI",
+    "Try now": "Thử ngay",
+    "Audio models": "Mô hình âm thanh",
+    "Loading audio models…": "Đang tải mô hình âm thanh…",
+    "Expressive narration with natural pacing and voice control": "Lời dẫn truyền cảm với nhịp điệu tự nhiên và khả năng điều khiển giọng",
+    "Studio-grade background scores and instrumentals": "Nhạc nền và nhạc không lời chất lượng phòng thu",
+    "Full-arrangement music from mood and genre prompts": "Nhạc được biên soạn đầy đủ từ gợi ý cảm xúc và thể loại",
+    "Crisp foley, transitions and sound cues on demand": "Foley trong trẻo, hiệu ứng chuyển cảnh và âm thanh hiệu ứng theo yêu cầu",
+    "Open in Audio workspace with this model selected": "Mở trong khu vực làm việc Âm thanh với mô hình này được chọn"
+  },
   "ja": {
     "NEW": "新着",
     "Try now": "今すぐ試す",

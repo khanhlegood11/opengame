@@ -1,6 +1,7 @@
 // Test-only static catalog for dictionary integrity suites.
 // Production code must NEVER import this module (enforced by shellBoundary.test.ts).
 import zhCN from './zh-CN.json';
+import vi from './vi.json';
 import mvpZhCN from './mvp-zh-CN.json';
 import mvpUi from './mvp-ui.json';
 import ja from './ja.json';
@@ -15,7 +16,7 @@ import tr from './tr.json';
 import type { Locale, Message, NonEnglishLocale } from './manifest';
 
 export const dictionaries: Record<NonEnglishLocale, Record<string, Message>> = {
-  'zh-CN': zhCN, ja, ko, de, fr, ru, es, 'pt-BR': ptBR, it, tr,
+  'zh-CN': zhCN, vi, ja, ko, de, fr, ru, es, 'pt-BR': ptBR, it, tr,
 };
 
 export const mvpMessages: Partial<Record<Locale, Record<string, Message>>> = {

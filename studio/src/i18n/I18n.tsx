@@ -45,7 +45,7 @@ function browserLocale(): Locale | undefined {
 
 export function readLocale(): Locale {
   try { const saved = localStorage.getItem(LOCALE_STORAGE_KEY); if (isLocale(saved)) return saved; } catch { /* Private browsing can deny storage. */ }
-  return browserLocale() ?? 'zh-CN';
+  return browserLocale() ?? 'vi';
 }
 
 function languageTools(locale: Locale) {
@@ -130,7 +130,7 @@ export function I18nProvider({ children, initialLocale }: { children: ReactNode;
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== localStorage) return;
       if (event.key === LOCALE_STORAGE_KEY || event.key === null) {
-        applyLocale(isLocale(event.newValue) ? event.newValue : browserLocale() ?? 'zh-CN');
+        applyLocale(isLocale(event.newValue) ? event.newValue : browserLocale() ?? 'vi');
       }
     };
     window.addEventListener('storage', onStorage);

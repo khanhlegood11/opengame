@@ -68,6 +68,57 @@ export const scenarioPromptLocales: Record<string, { actions: Record<string, str
       "1:1 Square": "1:1 方形"
     }
   },
+  "vi": {
+    "actions": {
+      "storyboard": "Tạo một khung hình phân cảnh.",
+      "motion-film": "Làm một đoạn phim hiệu ứng động.",
+      "soundtrack": "Sáng tác một bản nhạc nền.",
+      "stills": "Tạo một khung hình chính phong cách neon，có độ tương phản cao và bố cục chụp trong studio。",
+      "film": "Làm một đoạn phim động mượt mà。",
+      "page-images": "Làm một ảnh chủ đạo cho trang sản phẩm。",
+      "promo-video": "Làm một video quảng bá cho buổi ra mắt sản phẩm。",
+      "product-images": "Chụp một ảnh sản phẩm thương mại，có ánh sáng chiến dịch Black Friday nổi bật。",
+      "sales-film": "Làm một video quảng cáo Black Friday dài 30 giây。",
+      "persona": "Tạo một chân dung người sáng tạo có hình ảnh thống nhất dưới ánh sáng studio tự nhiên。",
+      "voice": "Thâu lời dẫn cho tập này。",
+      "talking-video": "Làm một video người dẫn，có cử chỉ và khung hình tự nhiên。"
+    },
+    "terms": {
+      "Film concept": "Khái niệm phim",
+      "Animation concept": "Khái niệm animation",
+      "Visual style": "Mô tả phong cách",
+      "Aspect ratio": "Tỷ lệ khung hình",
+      "Duration": "Độ dài",
+      "Copy tone": "Giọng văn",
+      "Code animation style": "Phong cách animation code",
+      "Product name": "Tên sản phẩm",
+      "Key value props": "Điểm bán chính",
+      "Product details": "Chi tiết sản phẩm",
+      "Sale price": "Giá khuyến mãi",
+      "Promo code": "Mã khuyến mãi",
+      "Sale window": "Thời gian khuyến mãi",
+      "Persona name": "Tên nhân vật",
+      "Creator niche": "Lĩnh vực nội dung",
+      "Episode topic": "Chủ đề tập này",
+      "Voice style": "Phong cách giọng",
+      "Bold & direct": "Nổi bật và trực tiếp",
+      "Friendly": "Thân thiện",
+      "Premium": "Chất lượng cao",
+      "Playful": "Trò đùa năng động",
+      "Informative": "Thông tin rõ ràng",
+      "Art animation": "Animation nghệ thuật",
+      "Product film": "Phim quảng cáo sản phẩm",
+      "Explainer": "Giải thích kiến thức",
+      "3D scene": "Scene 3D",
+      "Interactive game": "Trò chơi tương tác",
+      "15s": "15 giây",
+      "30s": "30 giây",
+      "60s": "60 giây",
+      "16:9 Landscape": "16:9 Ngang",
+      "9:16 Vertical": "9:16 Dọc",
+      "1:1 Square": "1:1 vuông"
+    }
+  },
   "ja": {
     "actions": {
       "storyboard": "絵コンテの1コマを作成してください。",

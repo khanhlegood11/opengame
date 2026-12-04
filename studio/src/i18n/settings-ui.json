@@ -1188,5 +1188,11 @@
     "Sign-in link copied": "Giriş bağlantısı kopyalandı",
     "Or copy this link to open it in another browser:": "Veya bu bağlantıyı kopyalayıp başka bir tarayıcıda açın:",
     "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "Bu ajan burada yapay zekâ görseli, videosu veya sesi üretemez. Medya için Codex, Claude Code veya OpenCode'a geçin."
+  },
+  "vi": {
+    "OpenDesign could not access the sign-in component. Check folder permissions and device security settings, then select Retry.": "OpenDesign không thể truy cập thành phần đăng nhập。Hãy kiểm tra quyền thư mục và cài đặt bảo mật thiết bị，sau đó chọn“Thử lại”。",
+    "Preparing the OpenDesign sign-in component timed out. Check the network and try again.": "Việc chuẩn bị thành phần đăng nhập OpenDesign đã hết thời gian。Hãy kiểm tra mạng và thử lại。",
+    "The OpenDesign sign-in component does not support this Node platform and architecture. Install a supported Node runtime, then select Retry.": "Thành phần đăng nhập OpenDesign không hỗ trợ nền tảng và kiến trúc Node này。Hãy cài đặt Node runtime được hỗ trợ，sau đó chọn“Thử lại”。",
+    "The sign-in component installation timed out. Check your connection and select Retry.": "Việc cài đặt thành phần đăng nhập đã hết thời gian。Hãy kiểm tra kết nối và chọn“Thử lại”。"
   }
 }

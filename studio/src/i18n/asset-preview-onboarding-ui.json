@@ -7,6 +7,14 @@
     "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "搜索 2D 精灵和界面素材，或切换到 3D 模型。使用前可查看来源和许可。",
     "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "用 openmotion_asset_manage 的 browse_models 打开当前 conversationId 的目录，传入 dimension=2d 和 query=tileset，给我看看地牢瓦片。要找 3D 道具，用 dimension=3d。需要去原站下载的条目请打开来源页。"
   },
+  "vi": {
+    "Preview a game asset": "Xem trước tài nguyên trò chơi",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "Mở một tệp trong thư mục làm việc hoặc phiên bản tài nguyên đã lưu trong trình xem hội thoại.",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "Trình chiếu tài nguyên đã chọn trong hội thoại Studio này bằng openmotion_asset_manage với action=present_asset và conversationId. Hãy dùng đường dẫn tương đối trong thư mục làm việc, hoặc assetId và versionId chính xác. Khi phát animation GLB, hãy dùng tên đoạn nội trú của nó.",
+    "Browse free game assets": "Duyệt tài nguyên trò chơi miễn phí",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "Tìm trong danh mục sprite 2D và giao diện, hoặc chuyển sang mô hình 3D. Hãy kiểm tra nguồn và giấy phép trước khi dùng.",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "Dùng openmotion_asset_manage với browse_models, conversationId của tôi, dimension=2d và query=tileset để cho tôi xem các ô dungeon. Với đạo cụ 3D, hãy dùng dimension=3d. Mở trang nguồn đối với các mục cần tải từ nhà cung cấp."
+  },
   "ja": {
     "Preview a game asset": "ゲーム素材をプレビュー",
     "Open a workspace file or a saved asset version in the conversation viewer.": "会話のビューアでワークスペースのファイルまたは保存済みの素材バージョンを開きます。",

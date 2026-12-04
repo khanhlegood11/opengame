@@ -44,8 +44,8 @@ it('switches immediately, retains the editor subtree, and remembers the selected
   act(() => root.render(<I18nProvider><EditorState /></I18nProvider>));
   const input = host.querySelector('input')!;
   const preview = host.querySelector('iframe');
-  expect(host.querySelector('h1')?.textContent).toBe('预览');
-  expect(document.documentElement.lang).toBe('zh-CN');
+  expect(host.querySelector('h1')?.textContent).toBe('Xem trước');
+  expect(document.documentElement.lang).toBe('vi');
   act(() => host.querySelector('button')!.click());
   expect(host.querySelector('h1')?.textContent).toBe('Preview');
   expect(document.documentElement.lang).toBe('en');
@@ -58,12 +58,12 @@ it('switches immediately, retains the editor subtree, and remembers the selected
   expect(host.querySelector('h1')?.textContent).toBe('预览');
 });
 
-it('falls back to Chinese for unsupported preferences and switches when persistence is unavailable', () => {
+it('falls back to the default locale for unsupported preferences and switches when persistence is unavailable', () => {
   localStorage.setItem(LOCALE_STORAGE_KEY, 'invalid');
-  expect(readLocale()).toBe('zh-CN');
+  expect(readLocale()).toBe('vi');
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied'); });
-  expect(readLocale()).toBe('zh-CN');
+  expect(readLocale()).toBe('vi');
   act(() => root.render(<I18nProvider><EditorState /></I18nProvider>));
   act(() => host.querySelector('button')!.click());
   expect(host.querySelector('h1')?.textContent).toBe('Preview');
@@ -109,10 +109,10 @@ it('restores and synchronizes every supported preference without replacing edito
     expect(document.documentElement.lang).toBe(locale);
   }
   act(() => window.dispatchEvent(new StorageEvent('storage', { key: LOCALE_STORAGE_KEY, newValue: 'unsupported' })));
-  expect(document.documentElement.lang).toBe('zh-CN');
+  expect(document.documentElement.lang).toBe('vi');
   act(() => window.dispatchEvent(new StorageEvent('storage', { key: LOCALE_STORAGE_KEY, newValue: 'ja' })));
   act(() => window.dispatchEvent(new StorageEvent('storage', { key: null })));
-  expect(document.documentElement.lang).toBe('zh-CN');
+  expect(document.documentElement.lang).toBe('vi');
 });
 
 it.each([
@@ -124,7 +124,7 @@ it.each([
   { preferred: ['pt-PT'], expected: 'pt-BR' },
   { preferred: ['unsupported', 'fr-CA', 'en'], expected: 'fr' },
   { preferred: ['es-MX', 'en'], expected: 'es' },
-  { preferred: ['unsupported'], expected: 'zh-CN' },
+  { preferred: ['unsupported'], expected: 'vi' },
 ])('uses browser preferences $preferred as $expected on first run', ({ preferred, expected }) => {
   vi.spyOn(navigator, 'languages', 'get').mockReturnValue(preferred);
   expect(readLocale()).toBe(expected);
