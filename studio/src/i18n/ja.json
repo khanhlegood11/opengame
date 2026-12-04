@@ -1820,5 +1820,10 @@
   "Moves with the selected main track clip": "選択したメイントラックのクリップと一緒に移動",
   "Trim left to playhead": "再生ヘッドまで左をトリム",
   "Trim right to playhead": "再生ヘッドまで右をトリム",
-  "Screen too small to expand this panel": "画面が小さすぎるため、パネルを展開できません"
+  "Screen too small to expand this panel": "画面が小さすぎるため、パネルを展開できません",
+  "Loading games…": "ゲームを読み込み中…",
+  "Play {title}": "{title} をプレイ",
+  "Playable games": "プレイ可能なゲーム",
+  "More games": "さらにゲーム",
+  "No playable games available yet.": "再生可能なゲームはまだありません。"
 }

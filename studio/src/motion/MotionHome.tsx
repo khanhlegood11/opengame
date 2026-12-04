@@ -2,6 +2,7 @@ import { Button } from 'open-design-ui/button';
 import { useState } from 'react';
 import { useI18n } from '../i18n/I18n';
 import { HomeTemplates } from './HomeTemplates';
+import { HomeGames } from './HomeGames';
 import { MotionIcon } from './icons';
 import { useWorkspaceChrome, WorkspaceMenuButton } from './WorkspaceFrame';
 import { HomeComposer } from './ProjectConversation';
@@ -38,10 +39,11 @@ export function MotionHome() {
         </div>
         {!sessions.length && <p className="motion-home-empty">{t(workspace.status ? 'Your conversations will appear here.' : 'Loading conversations…')}</p>}
       </section>
-      <HomeTemplates onSelect={selected => {
+        <HomeTemplates onSelect={selected => {
         void trackMotion('ui_click', { page_name: 'home', area: 'templates', element: 'select_template' });
         setTemplate(selected); document.getElementById('home-creative-request')?.focus();
       }} />
+      <HomeGames />
     </div></main>
     <HomeComposer template={template} onClear={() => setTemplate(undefined)} />
   </div>;

@@ -1856,5 +1856,10 @@
   "Moves with the selected main track clip": "Wird mit dem ausgewählten Hauptspurclip verschoben",
   "Trim left to playhead": "Links bis zum Abspielkopf kürzen",
   "Trim right to playhead": "Rechts bis zum Abspielkopf kürzen",
-  "Screen too small to expand this panel": "Der Bildschirm ist zu klein, um dieses Panel zu öffnen"
+  "Screen too small to expand this panel": "Der Bildschirm ist zu klein, um dieses Panel zu öffnen",
+  "Loading games…": "Spiele werden geladen…",
+  "Play {title}": "{title} spielen",
+  "Playable games": "Spielbare Spiele",
+  "More games": "Mehr Spiele",
+  "No playable games available yet.": "Noch keine spielbaren Spiele verfügbar."
 }
