@@ -20,7 +20,7 @@
     "Next frame": "Khung tiếp theo",
     "Fit model": "Hiển thị toàn bộ mô hình",
     "Check the atlas frames and companion image path.": "Hãy kiểm tra dữ liệu khung atlas và đường dẫn hình ảnh kèm theo.",
-    "Use uncompressed glTF with its local buffers and textures.": "Hãy dùng glTF chưa nén，giữ các buffer và texture cục bộ mà nó tham chiếu.",
+    "Use uncompressed glTF with its local buffers and textures.": "Hãy dùng glTF chưa nén,giữ các buffer và texture cục bộ mà nó tham chiếu.",
     "Use FBX with embedded PNG or JPEG textures.": "Hãy dùng FBX có texture PNG hoặc JPEG nội trú.",
     "OBJ geometry only. Export glTF to preview materials.": "Ở đây chỉ hiển thị hình học OBJ. Hãy xuất glTF để xem trước vật liệu.",
     "This browser could not play the media file.": "Trình duyệt này không thể phát tệp phương tiện này.",
