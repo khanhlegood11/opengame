@@ -1820,5 +1820,10 @@
   "Moves with the selected main track clip": "선택한 메인 트랙 클립과 함께 이동",
   "Trim left to playhead": "재생 헤드까지 왼쪽 자르기",
   "Trim right to playhead": "재생 헤드까지 오른쪽 자르기",
-  "Screen too small to expand this panel": "화면이 너무 작아 패널을 펼칠 수 없습니다"
+  "Screen too small to expand this panel": "화면이 너무 작아 패널을 펼칠 수 없습니다",
+  "Loading games…": "게임 불러오는 중…",
+  "Play {title}": "{title} 플레이",
+  "Playable games": "플레이 가능한 게임",
+  "More games": "더보기 게임",
+  "No playable games available yet.": "플레이 가능한 게임이 아직 없습니다."
 }

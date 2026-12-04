@@ -1856,5 +1856,10 @@
   "Moves with the selected main track clip": "Si sposta con la clip selezionata della traccia principale",
   "Trim left to playhead": "Taglia a sinistra fino al cursore",
   "Trim right to playhead": "Taglia a destra fino al cursore",
-  "Screen too small to expand this panel": "Lo schermo è troppo piccolo per espandere questo pannello"
+  "Screen too small to expand this panel": "Lo schermo è troppo piccolo per espandere questo pannello",
+  "Loading games…": "Caricamento giochi…",
+  "Play {title}": "Gioca {title}",
+  "Playable games": "Giochi giocabili",
+  "More games": "Altri giochi",
+  "No playable games available yet.": "Nessun gioco giocabile disponibile al momento."
 }

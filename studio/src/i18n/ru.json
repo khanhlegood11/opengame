@@ -1880,5 +1880,10 @@
   "Moves with the selected main track clip": "Перемещается с выбранным клипом главной дорожки",
   "Trim left to playhead": "Обрезать слева до курсора",
   "Trim right to playhead": "Обрезать справа до курсора",
-  "Screen too small to expand this panel": "Экран слишком мал, чтобы развернуть панель"
+  "Screen too small to expand this panel": "Экран слишком мал, чтобы развернуть панель",
+  "Loading games…": "Загрузка игр…",
+  "Play {title}": "Играть {title}",
+  "Playable games": "Игровые игры",
+  "More games": "Ещё игры",
+  "No playable games available yet.": "Пока нет игровых игр."
 }
