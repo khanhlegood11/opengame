@@ -12,8 +12,8 @@
     "Click the ruler to jump": "Bấm vào thang đo để nhảy tới",
     "Frame preview unavailable. Move away and try again.": "Không dùng được bản xem trước khung. Hãy di chuyển ra rồi thử lại.",
     "Inspect timeline frames": "Kiểm tra các khung timeline",
-    "Pause playback, then hover over the ruler or clips to inspect a silent frame preview. Click the ruler to jump there. No model or export is needed. Moving away closes it; if loading fails, move away and try again.": "Tạm dừng phát，sau đó di chuột qua thang đo hoặc đoạn clip để xem trước một khung im lặng。Bấm vào thang đo để nhảy tới đó。Không cần mô hình hoặc xuất。Di chuyển ra sẽ đóng bản xem trước；nếu tải lỗi，hãy di chuyển ra rồi thử lại。",
-    "Open the existing project with openmotion_open_preview so I can hover over the timeline to inspect frames, then click the ruler to jump. Preserve the source and selection; do not export or generate media.": "Dùng openmotion_open_preview mở dự án hiện có，để tôi di chuột qua timeline kiểm tra khung，sau đó bấm thang đo để nhảy。Giữ nguyên nguồn và lựa chọn；không xuất hoặc tạo tài nguyên。"
+    "Pause playback, then hover over the ruler or clips to inspect a silent frame preview. Click the ruler to jump there. No model or export is needed. Moving away closes it; if loading fails, move away and try again.": "Tạm dừng phát,sau đó di chuột qua thang đo hoặc đoạn clip để xem trước một khung im lặng.Bấm vào thang đo để nhảy tới đó.Không cần mô hình hoặc xuất.Di chuyển ra sẽ đóng bản xem trước;nếu tải lỗi,hãy di chuyển ra rồi thử lại.",
+    "Open the existing project with openmotion_open_preview so I can hover over the timeline to inspect frames, then click the ruler to jump. Preserve the source and selection; do not export or generate media.": "Dùng openmotion_open_preview mở dự án hiện có,để tôi di chuột qua timeline kiểm tra khung,sau đó bấm thang đo để nhảy.Giữ nguyên nguồn và lựa chọn;không xuất hoặc tạo tài nguyên."
   },
   "ja": {
     "Timeline frame preview": "タイムラインのフレームプレビュー",

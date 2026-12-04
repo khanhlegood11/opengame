@@ -5,7 +5,7 @@
   },
   "vi": {
     "Export a finite orthogonal map with JSON tile arrays and static PNG tilesets.": "Hãy xuất bản đồ trực giao có giới hạn bằng mảng ô JSON và bộ ô PNG tĩnh.",
-    "Check the workspace file or its relative path: {path}": "Hãy kiểm tra tệp trong thư mục làm việc hoặc đường dẫn tương đối của nó：{path}"
+    "Check the workspace file or its relative path: {path}": "Hãy kiểm tra tệp trong thư mục làm việc hoặc đường dẫn tương đối của nó:{path}"
   },
   "ja": {
     "Export a finite orthogonal map with JSON tile arrays and static PNG tilesets.": "有限サイズの直交マップを、JSON タイル配列と静的な PNG タイルセットでエクスポートしてください。",
