@@ -3,6 +3,9 @@ ARG NODE_VERSION=26.11.1
 
 # Build stage: full dependencies, then the Studio bundle and generated UI.
 FROM node:${NODE_VERSION}-bookworm-slim AS build
+# The Studio bundle is large; the default V8 heap limit is too small for the
+# Rollup render phase on memory-constrained build machines.
+ENV NODE_OPTIONS=--max-old-space-size=6144
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
