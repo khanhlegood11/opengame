@@ -6,6 +6,13 @@
     "Native sliders": "原生滑杆",
     "Drag or use arrow keys to move": "拖动或用方向键移动"
   },
+  "vi": {
+    "UI inspector": "Trình kiểm tra UI",
+    "Select to outline mounted controls.": "Chọn để vẽ khung các thành phần điều khiển đã gắn.",
+    "Native buttons": "Nút gốc",
+    "Native sliders": "Thanh trượt gốc",
+    "Drag or use arrow keys to move": "Kéo hoặc dùng phím mũi tên để di chuyển"
+  },
   "ja": {
     "UI inspector": "UI インスペクター",
     "Select to outline mounted controls.": "選択するとページ内のコントロールを枠で表示します。",

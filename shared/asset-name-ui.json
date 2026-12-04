@@ -75,5 +75,12 @@
     "Audio": "Ses",
     "Font": "Yazı tipi",
     "Use 1–200 characters without line breaks or control characters.": "Satır sonu veya kontrol karakteri içermeyen 1–200 karakter kullanın."
+  },
+  "vi": {
+    "Image": "Ảnh",
+    "Video": "Video",
+    "Audio": "Âm thanh",
+    "Font": "Phông chữ",
+    "Use 1–200 characters without line breaks or control characters.": "Dùng từ 1–200 ký tự không ngắt dòng hoặc ký tự điều khiển."
   }
 }
