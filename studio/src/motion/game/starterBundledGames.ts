@@ -1,12 +1,16 @@
 import type { GameCard } from '../../../../shared/game-contract';
-import apexDriftMeta from '../../../../templates/games/apex-drift-3d/game.json';
-import archeroBowMeta from '../../../../templates/games/archero-bow-legend/game.json';
-import goldMinerMeta from '../../../../templates/games/gold-miner/game.json';
-import ninjaParkourMeta from '../../../../templates/games/ninja-parkour-run/game.json';
-import watermelonMergeMeta from '../../../../templates/games/watermelon-merge-3d/game.json';
 import { genreCovers } from './gameCatalogRuntime';
 
 type BundledMeta = Omit<GameCard, 'playUrl' | 'cover' | 'reaction' | 'favorite' | 'source' | 'remixOf'> & { cover: string };
+
+// Use import.meta.glob (like gameBundledCatalog.ts) so Vite resolves the JSON
+// manifests from outside the Studio root at build time.
+const bundledMeta = import.meta.glob('../../../../templates/games/*/game.json', { eager: true, import: 'default' }) as Record<
+  string,
+  BundledMeta
+>;
+
+const folder = (filePath: string) => filePath.split('/').slice(-2, -1)[0];
 
 const toStarterCard = (id: string, meta: BundledMeta): GameCard => ({
   ...meta,
@@ -19,18 +23,25 @@ const toStarterCard = (id: string, meta: BundledMeta): GameCard => ({
   remixOf: null,
 });
 
-const starterGamesById = new Map<string, GameCard>([
-  ['apex-drift-3d', toStarterCard('apex-drift-3d', apexDriftMeta as BundledMeta)],
-  ['archero-bow-legend', toStarterCard('archero-bow-legend', archeroBowMeta as BundledMeta)],
-  ['watermelon-merge-3d', toStarterCard('watermelon-merge-3d', watermelonMergeMeta as BundledMeta)],
-  ['ninja-parkour-run', toStarterCard('ninja-parkour-run', ninjaParkourMeta as BundledMeta)],
-]);
+const starterGameIds = ['apex-drift-3d', 'archero-bow-legend', 'gold-miner', 'ninja-parkour-run', 'watermelon-merge-3d'];
+
+const starterGamesById = new Map<string, GameCard>(
+  starterGameIds
+    .filter(id => {
+      const entry = Object.entries(bundledMeta).find(([filePath]) => folder(filePath) === id);
+      return entry;
+    })
+    .map(id => {
+      const entry = Object.entries(bundledMeta).find(([filePath]) => folder(filePath) === id)!;
+      return [id, toStarterCard(id, entry[1])] as const;
+    }),
+);
 
 export const starterBundledGames: readonly GameCard[] = [...starterGamesById.values()];
 
 export const initialLocalFeedTemplates: readonly GameCard[] = [
   ...starterBundledGames,
-  toStarterCard('gold-miner', goldMinerMeta as BundledMeta),
+  toStarterCard('gold-miner', Object.entries(bundledMeta).find(([filePath]) => folder(filePath) === 'gold-miner')![1]),
 ];
 
 export function findStarterBundledGame(id: string): GameCard | undefined {
