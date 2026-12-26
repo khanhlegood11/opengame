@@ -12,13 +12,16 @@ import { Skeleton } from '../components/ui/Skeleton';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useToast } from '../hooks/useToast';
 import { SettingsDialog } from './settingsPrimitives';
+import { CreatorValueUpsellStrip } from './monetization/CreatorValueUpsellStrip';
 import { motionApi, type useWorkspace } from './useWorkspace';
+import { apiUrl } from '../../../shared/api-paths';
+import { apiPath, readPublicBase } from '../../../shared/public-base';
 import { PROJECT_ARCHIVE_LIMITS, PROJECT_ARCHIVE_VALIDATION_UNAVAILABLE } from '../../../shared/project-archive';
 import { rankSearchResults } from '../../../shared/fuzzy-search';
 import type { ProjectLocation, ProjectManagementInput } from '../../../shared/project-management';
 
 type Workspace = ReturnType<typeof useWorkspace>;
-type ExportResult = { downloadUrl: string; filename: string; projects: { projectId: string }[] };
+type ExportResult = { archiveId: string; downloadUrl: string; filename: string; projects: { projectId: string }[] };
 type LifecycleAction = 'trash' | 'restore' | 'delete';
 type ProjectTarget = { projectId: string; title: string };
 type LifecycleRequest = ProjectTarget & { requestId: string };
@@ -32,7 +35,12 @@ type ProjectMenuActions = {
   projectAction: (action: 'duplicate' | 'info' | 'reveal' | 'trash' | 'restore' | 'delete', projectId: string, title: string, trigger?: HTMLElement | null) => Promise<void>;
 };
 
-export function useProjectArchives(workspace: Workspace, waitForSaves: () => Promise<void>, disabled: boolean, onManagerOpen: () => void) {
+export function useProjectArchives(
+  workspace: Workspace,
+  waitForSaves: () => Promise<void>,
+  disabled: boolean,
+  onManagerOpen: () => void,
+) {
   const { t } = useI18n();
   const archiveErrorMessage = (error: unknown) => {
     const message = (error as Error).message;
@@ -60,7 +68,12 @@ export function useProjectArchives(workspace: Workspace, waitForSaves: () => Pro
   const chooseImport = () => input.current?.click();
   const download = (result: ExportResult) => {
     const link = document.createElement('a');
-    link.href = result.downloadUrl; link.download = result.filename;
+    // The tool's absolute URL can point to a different host without the current Studio session.
+    const base = readPublicBase();
+    link.href = base
+      ? apiPath(apiUrl(`project-archives/${encodeURIComponent(result.archiveId)}/file`), base)
+      : result.downloadUrl;
+    link.download = result.filename;
     document.body.append(link); link.click(); link.remove();
   };
   const exportProject = (projectId?: string) => exportProjects(projectId ? [projectId] : undefined);
@@ -89,13 +102,15 @@ export function useProjectArchives(workspace: Workspace, waitForSaves: () => Pro
     }
     acting.current = true; setBusy('import');
     try {
-      const result = await motionApi<{ projects: { projectId: string }[] }>('/project-archives/import?requestId=' + requestId,
+      type ImportedProjects = { projectId: string }[];
+      const result = await motionApi<{ imported: ImportedProjects }>('/project-archives/import?requestId=' + requestId,
         { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file });
+      const imported = result.imported;
       workspace.retryConnection();
-      tracking.reportProjectManage('import', 'success', result.projects.length);
+      tracking.reportProjectManage('import', 'success', imported.length);
       setQuery('');
       if (!opened) showManager();
-      toast.showToast(t('Imported {count} projects as new copies.', { count: result.projects.length }), 'info', 'feedback');
+      toast.showToast(t('Imported {count} projects as new copies.', { count: imported.length }), 'info', 'feedback');
     } catch (error) {
       tracking.reportProjectManage('import', 'failure', 0);
       const message = archiveErrorMessage(error);
@@ -265,6 +280,9 @@ export function useProjectArchives(workspace: Workspace, waitForSaves: () => Pro
               </>}
             </div>
           </div>
+          {tab === 'projects' && workspace.projects.length > 0 && (
+            <CreatorValueUpsellStrip studioId="motion" pageName="projects" />
+          )}
           <div className="om-project-manager-list" aria-label={t(tab === 'trash' ? 'Trash' : 'Project list')} aria-busy={loading || Boolean(busy)}>
             {loading && [0, 1, 2].map(id => <Skeleton key={id} style={{ height: 'var(--motion-control)' }} />)}
             {workspace.error && !catalog.length && !workspace.status ? <div className="om-empty"><p className="om-muted">{t('Check your connection and try again.')}</p><Button variant="ghost" className="om-button h-auto" onClick={workspace.retryConnection}>{t('Retry')}</Button></div>

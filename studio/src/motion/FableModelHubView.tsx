@@ -7,21 +7,26 @@ import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useToast } from '../hooks/useToast';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
-import { useAccountSummary } from './AccountSettings';
+import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
+import { getCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { isDesktopApp } from '../utils/platformHost';
+import { startAccountLogin } from './accountLogin';
+import { useAccountSummary, type CloudAccountSummary } from './AccountSettings';
+import { yearEndFields } from './yearEndTracking';
 import { AssetHoverVideo } from './AssetHoverVideo';
 import { BackToExploreButton } from './BackToExploreButton';
 import { CategoryStrip } from './CategoryStrip';
 import {
-  BLACK_FRIDAY_CAMPAIGN,
+  YEAR_END_CAMPAIGN,
   campaignPricingUrl,
   newCampaignEntryId,
   pricingLinkTargetProps,
   useBlackFridayActive,
 } from './campaignAttribution';
-import { setPendingAttribution, useCheckoutReturnRefresh } from './entitlementAttribution';
+import { rememberActiveTemplateAttribution, setPendingAttribution, useCheckoutReturnRefresh } from './entitlementAttribution';
 import { reportHubClick } from './exploreTracking';
 import { GameMasonry } from './game/GameMasonry';
-import { coverUrl, isTopEarningGame } from './game/gameCatalog';
+import { coverUrl, isTopEarningGame } from './game/gameCatalogRuntime';
 import { localizedGameDescription, localizedGameTitle } from './game/gameSuperAgent';
 import './fableSpotlight.css';
 import './game/gameStudio.css';
@@ -35,11 +40,12 @@ import {
   type FableCategoryId,
 } from './model-hubs/fableCollection';
 import type { ModelHub } from './modelHubs';
-import { openMonetizationGate } from './monetization/monetizationGateBus';
+import { openMonetizationGate, resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import { newTrackingId } from './pageTracking';
 import { openPlansDialogWith, routeUpgradeClick } from './upgradeRouting';
 import { useLocalAgents } from './useLocalAgents';
 import { useProviderDirectory } from './useProviderDirectory';
+import { isUltraPlanTier } from './yearEndFlagships';
 
 export interface FableModelHubViewProps {
   hub: ModelHub;
@@ -55,6 +61,8 @@ export interface FableModelHubViewProps {
   onBuildGame?: (preferredSelection?: FableAgentSelectionMatch | null) => void;
   onRemixGame?: (game: GameCard) => void;
 }
+
+const HOSTED_SIGN_IN_RETRY_DELAY_MS = 5_000;
 
 const ORDERED_CATEGORIES: readonly FableCategoryId[] = [
   'all',
@@ -100,12 +108,17 @@ export function FableModelHubView({
   onRemixGame,
 }: FableModelHubViewProps) {
   const { t, locale } = useI18n();
+  const modelProvidersEnabled = useCloudFeatureEnabled('modelProviders');
   const toast = useToast();
   const { account, error: accountError } = useAccountSummary();
   const { data: agentDir } = useLocalAgents();
   const { data: providerDir } = useProviderDirectory();
   const bfActive = useBlackFridayActive();
+  const isUltra = account?.state === 'signed-in' && !account.billingUnavailable && isUltraPlanTier(account.plan);
+  const isTeamNonOwner = resolveWorkspaceBillingNotice(account as CloudAccountSummary | null).isTeamNonOwner;
   const [upgradeEntryId, setUpgradeEntryId] = useState(newCampaignEntryId);
+  const [startingHostedSignIn, setStartingHostedSignIn] = useState(false);
+  const hostedSignInAttempt = useRef<{ retryTimer?: number } | null>(null);
   const [localBfEntryId, setLocalBfEntryId] = useState(newCampaignEntryId);
   const activeBfEntryId = bfEntryId ?? localBfEntryId;
   const rotateBfEntryId = onRotateBfEntryId ?? (() => setLocalBfEntryId(newCampaignEntryId()));
@@ -179,9 +192,8 @@ export function FableModelHubView({
   ), [games, selectedCategory, normalizedQuery, locale, t]);
 
   useEffect(() => {
-    setSelectedCategory('all');
-    setQuery('');
-    setSpotlightIndex(0);
+    setSelectedCategory('all'); setQuery(''); setSpotlightIndex(0);
+    rememberActiveTemplateAttribution({ hubId: hub.id, hookOrigin: 'model_hub' });
   }, [hub.id]);
 
   const handleCopyHubUrl = async () => {
@@ -194,22 +206,65 @@ export function FableModelHubView({
     }
   };
 
+  const clearHostedSignInAttempt = useCallback(() => {
+    window.clearTimeout(hostedSignInAttempt.current?.retryTimer);
+    hostedSignInAttempt.current = null;
+    setStartingHostedSignIn(false);
+  }, []);
+
+  useEffect(() => {
+    // BFCache can restore the hub after a user backs out of the external login page.
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) clearHostedSignInAttempt();
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      window.clearTimeout(hostedSignInAttempt.current?.retryTimer);
+      hostedSignInAttempt.current = null;
+    };
+  }, [clearHostedSignInAttempt]);
+
   const openSignIn = (area: 'hub_hero' | 'hub_availability') => {
+    const hostedWeb = getCachedCloudDisklessMode() && !isDesktopApp();
+    if (hostedWeb && hostedSignInAttempt.current) return;
     const clickedId = newTrackingId();
-    setPendingAttribution('sign_in', 'model_hub_signin', clickedId);
     trackHub(area, 'sign_in', { hookId: 'model_hub_signin', entryId: clickedId });
-    onSettings('account');
+    const openAccountSettings = () => {
+      setPendingAttribution('sign_in', 'model_hub_signin', clickedId, { studioId: 'game', hubId: hub.id });
+      onSettings('account');
+    };
+    if (hostedWeb) {
+      const attempt: { retryTimer?: number } = {};
+      hostedSignInAttempt.current = attempt;
+      setStartingHostedSignIn(true);
+      void startAccountLogin({ hookId: 'model_hub_signin', entryId: clickedId, studioId: 'game', hubId: hub.id })
+        .then(() => {
+          if (hostedSignInAttempt.current !== attempt) return;
+          // The navigation was requested, not necessarily committed. Keep the
+          // guard until the browser leaves or a bounded retry window elapses.
+          attempt.retryTimer = window.setTimeout(clearHostedSignInAttempt, HOSTED_SIGN_IN_RETRY_DELAY_MS);
+        })
+        .catch(() => {
+          if (hostedSignInAttempt.current !== attempt) return;
+          clearHostedSignInAttempt();
+          openAccountSettings();
+        });
+      return;
+    }
+    openAccountSettings();
   };
 
   // Shown only to a signed-in account: opens the console plans dialog directly, falling back to Settings › Subscription.
   const openSubscriptionUpgrade = (area: 'hub_hero' | 'hub_availability') => {
+    if (isTeamNonOwner) return;
     const clickedId = newTrackingId();
     markPlansCheckoutReturn(clickedId);
-    void openPlansDialogWith({ hookId: 'model_hub_upgrade', entryId: clickedId, studioId: 'game', modality: 'all' }).then(
+    void openPlansDialogWith({ hookId: 'model_hub_upgrade', entryId: clickedId, studioId: 'game', modality: 'all', hubId: hub.id }).then(
       () => trackHub(area, 'view_plans', { hookId: 'model_hub_upgrade', entryId: clickedId, destination: 'amr_plans' }),
       () => {
         trackHub(area, 'view_plans', { hookId: 'model_hub_upgrade', entryId: clickedId });
-        setPendingAttribution('subscription', 'model_hub_upgrade', clickedId);
+        setPendingAttribution('subscription', 'model_hub_upgrade', clickedId, { studioId: 'game', modality: 'all', hubId: hub.id });
         onSettings('subscription');
       },
     );
@@ -234,7 +289,7 @@ export function FableModelHubView({
       trackHub('hub_hero', 'view_plans', {
         hookId: 'model_hub_upgrade',
         entryId: clickedId,
-        ...(bfActive ? { campaignId: BLACK_FRIDAY_CAMPAIGN } : {}),
+        ...(bfActive ? { campaignId: YEAR_END_CAMPAIGN } : {}),
       });
       openMonetizationGate({
         kind: 'balance',
@@ -242,8 +297,7 @@ export function FableModelHubView({
         pageName: 'model_hub',
         studioId: 'game',
         modality: 'all',
-        hookId: 'model_hub_upgrade',
-        entryId: clickedId,
+        hookId: 'model_hub_upgrade', entryId: clickedId, hubId: hub.id, subGate: 'hero',
         onRecovered: () => {
           launchBuildWithFable();
         },
@@ -301,24 +355,21 @@ export function FableModelHubView({
     if (spotlightCount < 2) return;
     setSpotlightIndex(prev => (prev + delta + spotlightCount) % spotlightCount);
   };
-  const pricingHref = campaignPricingUrl(locale, 'opengame_model_hub_bf_pill', activeBfEntryId, {
-    studioId: 'game',
-    modality: 'all',
-  });
+  const pricingHref = campaignPricingUrl(locale, 'opengame_model_hub_bf_pill', activeBfEntryId, { studioId: 'game', modality: 'all', hubId: hub.id });
   // The pill opens the console plans dialog; a guest signs in first and the dialog follows.
   const claimBfOffer = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (isTeamNonOwner) { event.preventDefault(); return; }
     const clickedId = activeBfEntryId;
     markBfPillCheckoutReturn(clickedId);
     event.currentTarget.href = campaignPricingUrl(locale, 'opengame_model_hub_bf_pill', clickedId, {
-      studioId: 'game',
-      modality: 'all',
+      studioId: 'game', modality: 'all', hubId: hub.id, persistAuthContext: true,
     });
     routeUpgradeClick(event, 'opengame_model_hub_bf_pill', clickedId, {
-      context: { studioId: 'game', modality: 'all' },
+      context: { studioId: 'game', modality: 'all', hubId: hub.id },
       report: destination => trackHub('hub_header', 'claim_offer', {
         hookId: 'model_hub_bf_pill',
         entryId: clickedId,
-        campaignId: BLACK_FRIDAY_CAMPAIGN,
+        yearEnd: yearEndFields('ye_07', { account, campaign: true }),
         destination,
       }),
     });
@@ -329,13 +380,12 @@ export function FableModelHubView({
     <main
       className="om-explore om-model-hub-page om-fable-hub-page"
       onKeyDown={event => {
-        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-          event.preventDefault();
-          searchRef.current?.focus();
-        }
+        if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
+        event.preventDefault();
+        searchRef.current?.focus();
       }}
     >
-      <div className="om-gallery-sticky-header">
+      <div className="om-fable-toolbar-row">
         <header className="om-gallery-header">
           <div className="om-gallery-wordmark">
             <BackToExploreButton
@@ -395,16 +445,8 @@ export function FableModelHubView({
                 <RemixIcon name="sparkling-line" size={14} />
                 <span>{eyebrowText} · {hub.vendor}</span>
               </span>
-              {bfActive && (
-                <a
-                  className="om-hub-promo-pill"
-                  href={pricingHref}
-                  {...pricingLinkTargetProps()}
-                  onAuxClick={event => { if (event.button === 1) claimBfOffer(event); }}
-                  onClick={claimBfOffer}
-                >
-                  {t('Black Friday 50% Off')}
-                </a>
+              {bfActive && !isUltra && !isTeamNonOwner && (
+                <a className="om-hub-promo-pill" href={pricingHref} {...pricingLinkTargetProps()} onAuxClick={event => { if (event.button === 1) claimBfOffer(event); }} onClick={claimBfOffer}>{t('Up to 60% Off')}</a>
               )}
             </div>
 
@@ -428,6 +470,7 @@ export function FableModelHubView({
                 variant="primary"
                 className="om-button h-auto"
                 data-primary
+                disabled={startingHostedSignIn}
                 onClick={handleHeroBuildClick}
               >
                 <span>{primaryCtaText}</span>
@@ -439,7 +482,7 @@ export function FableModelHubView({
                   type="button"
                   variant="ghost"
                   className="om-button h-auto"
-                  onClick={() => openGameDetail(featuredGame, 'hub_hero', activeSpotlightIndex)}
+                  onClick={() => openGameDetail(featuredGame, 'hub_hero', activeSpotlightIndex + 1)}
                 >
                   <RemixIcon name="play-fill" size={15} />
                   <span>{t('Play featured game')}</span>
@@ -447,9 +490,9 @@ export function FableModelHubView({
               )}
             </div>
 
-            {!access.canBuildDirectly && (
+            {!access.canBuildDirectly && ((access.kind === 'plan-upgrade-required' && !isTeamNonOwner) || modelProvidersEnabled) && (
               <div className="om-fable-access-hint" data-access-state={access.kind}>
-                {access.kind === 'plan-upgrade-required' && (
+                {access.kind === 'plan-upgrade-required' && !isTeamNonOwner && (
                   <Button
                     type="button"
                     variant="plain"
@@ -459,18 +502,20 @@ export function FableModelHubView({
                     {t('View plans')}
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="om-fable-access-hint-link"
-                  onClick={() => {
-                    trackHub('hub_availability', 'connect_key');
-                    onProvider('anthropic');
-                  }}
-                >
-                  <RemixIcon name="plug-line" size={13} />
-                  <span>{t('Connect your own API key')}</span>
-                </Button>
+                {modelProvidersEnabled && (
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="om-fable-access-hint-link"
+                    onClick={() => {
+                      trackHub('hub_availability', 'connect_key');
+                      onProvider('anthropic');
+                    }}
+                  >
+                    <RemixIcon name="plug-line" size={13} />
+                    <span>{t('Connect your own API key')}</span>
+                  </Button>
+                )}
               </div>
             )}
           </div>
@@ -510,7 +555,7 @@ export function FableModelHubView({
                           setSpotlightIndex(index);
                           return;
                         }
-                        openGameDetail(game, 'hub_hero', index);
+                        openGameDetail(game, 'hub_hero', index + 1);
                       }}
                     >
                       <img src={cover} alt="" />
@@ -618,7 +663,7 @@ export function FableModelHubView({
                 games={filteredGames}
                 active
                 minColumn={280}
-                gap={14}
+                gap={12}
                 className="om-game-masonry om-fable-masonry"
                 columnClassName="om-game-masonry-column"
                 render={(game, coverAspectRatio, preview) => {
@@ -646,9 +691,7 @@ export function FableModelHubView({
                         style={{ aspectRatio: coverAspectRatio }}
                         aria-label={t('Try game: {title}', { title })}
                         title={description}
-                        onPointerEnter={() => preconnectExternalGame(game)}
-                        onFocus={() => preconnectExternalGame(game)}
-                        onClick={() => openGameDetail(game, 'hub_videos', index >= 0 ? index : undefined)}
+                        onClick={() => openGameDetail(game, 'hub_videos', index >= 0 ? index + 1 : undefined)}
                       >
                         {cover ? (
                           <img src={cover} alt="" loading="lazy" decoding="async" />
@@ -712,7 +755,7 @@ export function FableModelHubView({
                               target="_blank"
                               rel="noopener noreferrer"
                               title={t('Original post by {author}', { author })}
-                              onClick={() => trackHub('hub_videos', 'open_external', { game, position: index >= 0 ? index : undefined })}
+                              onClick={() => trackHub('hub_videos', 'open_external', { game, position: index >= 0 ? index + 1 : undefined })}
                             >
                               <span>{author}</span>
                               <RemixIcon name="arrow-right-up-line" size={11} />

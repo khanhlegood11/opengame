@@ -16,12 +16,34 @@ import {
   type BrowserScreenshotResult,
   type WebPageState,
 } from './shared/browser.ts';
+import { runtimeEnv } from './shared/runtime-env.ts';
 
 /** Plugins resolve browser dependencies from their managed runtime, not the read-only checkout. */
 export async function browserAutomation(runtimeRoot: string) {
   if (process.platform === 'darwin') await import('./shared/hyperframes-capture-fix.mjs');
   const require = createRequire(path.join(runtimeRoot, 'package.json'));
   return (await import(pathToFileURL(require.resolve('puppeteer-core')).href)).default as typeof import('puppeteer-core').default;
+}
+
+/** Check Chromium's own Linux sandbox status before opening project content. */
+export async function requireLinuxChromiumSandbox(browser: Browser): Promise<void> {
+  try {
+    const page = await browser.newPage();
+    await page.goto('chrome://sandbox/', { waitUntil: 'domcontentloaded', timeout: 5000 });
+    const status = await page.waitForFunction(() => {
+      const rows = new Map(Array.from(document.querySelectorAll<HTMLTableRowElement>('tr'), ({ cells }) => [
+        cells[0]?.textContent?.trim(), cells[1]?.textContent?.trim(),
+      ] as const));
+      const required = ['PID namespaces', 'Network namespaces', 'Seccomp-BPF sandbox'];
+      if (!required.every(name => rows.has(name))) return null;
+      return { active: required.every(name => rows.get(name) === 'Yes') };
+    }, { timeout: 5000 });
+    if (!(await status.jsonValue()).active) throw new Error('Chromium reported an inactive sandbox layer.');
+    await page.close();
+  } catch (cause) {
+    await browser.close().catch(() => {});
+    throw new Error('Could not verify active Chromium PID and network namespaces and Seccomp-BPF sandboxing.', { cause });
+  }
 }
 
 export type BrowserExecutableOptions = {
@@ -66,7 +88,7 @@ export function browserExecutableCandidates(
       ]
       : [];
   const raw = [
-    env.MOTION_BROWSER_PATH,
+    runtimeEnv.with(env).get('browserPath'),
     env.HYPERFRAMES_BROWSER_PATH,
     ...platformCandidates,
     ...winCandidates,
@@ -83,7 +105,7 @@ export async function browserExecutable(options: BrowserExecutableOptions = {}) 
     if (await probe(candidate)) return candidate;
   }
   throw Object.assign(
-    new Error('GAME_BROWSER_UNAVAILABLE: Local Chrome, Chromium, or Microsoft Edge was not found. Install a Chromium-based browser or set MOTION_BROWSER_PATH.'),
+    new Error('GAME_BROWSER_UNAVAILABLE: Local Chrome, Chromium, or Microsoft Edge was not found. Install a Chromium-based browser or set APP_BROWSER_PATH.'),
     { code: 'GAME_BROWSER_UNAVAILABLE', applied: false },
   );
 }

@@ -2,7 +2,8 @@ import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import { useEffect, useState } from 'react';
 import type { Modality, Model } from '../../../shared/gateway';
-import { compatibleImageResolutions, type GenerationOption } from '../../../shared/generation-options';
+import { compatibleImageResolutions, formatResolutionLabel, type GenerationOption } from '../../../shared/generation-options';
+import { cn } from '../components/ui/cn';
 import { Popover } from '../components/ui/Popover';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
@@ -15,7 +16,7 @@ import {
 
 export type ModelParamMenuKey = 'param-geometry' | 'param-duration' | 'param-all';
 
-function ratioPreviewBox(label: string): { width: number; height: number } | null {
+export function ratioPreviewBox(label: string): { width: number; height: number } | null {
   const match = label.match(/(\d+):(\d+)/);
   if (!match) return null;
   const w = Number(match[1]);
@@ -34,8 +35,13 @@ export function ModelParameterPills({
   values,
   hasInputImage = false,
   audioType,
+  inlineParameters,
+  popoverClassName = 'om-sa-ssot-popover',
   openMenu,
   disabled,
+  isLockedResolution,
+  onLockedResolutionClick,
+  onLockedResolutionViewed,
   onOpenMenuChange,
   onChange,
 }: {
@@ -44,18 +50,24 @@ export function ModelParameterPills({
   values: Record<string, unknown>;
   hasInputImage?: boolean;
   audioType?: 'music' | 'voiceover' | 'sfx';
+  inlineParameters?: ReturnType<typeof resolveSubmittedMediaParameters>;
+  popoverClassName?: string;
   openMenu: string | null;
   disabled?: boolean;
+  isLockedResolution?: (value: string) => boolean;
+  onLockedResolutionClick?: (value: string, label: string, entryId?: string) => void;
+  onLockedResolutionViewed?: () => void;
   onOpenMenuChange: (menu: ModelParamMenuKey | null) => void;
-  onChange: (nextValues: Record<string, unknown>) => void;
+  onChange: (nextValues: Record<string, unknown>, chosenField?: string) => void;
 }) {
   const { t } = useI18n();
+  const inline = Boolean(inlineParameters);
 
   const {
     schema,
     wireParameters,
     activeAdvancedCount,
-  } = resolveSubmittedMediaParameters(model, values, modality, hasInputImage, audioType);
+  } = inlineParameters ?? resolveSubmittedMediaParameters(model, values, modality, hasInputImage, audioType);
 
   // Featured top-bar pills pulled straight from SSOT primary tier fields
   const geometryField = modality !== 'audio'
@@ -81,6 +93,20 @@ export function ModelParameterPills({
     setAdvancedOpen(defaultAdvancedOpen);
   }, [model?.id, modality, defaultAdvancedOpen]);
 
+  const hasVisibleLockedResolution = Boolean(
+    isLockedResolution
+      && (inline || openMenu === 'param-all')
+      && schema.fields.some(field =>
+        field.kind === 'choice'
+        && (field.key === 'resolution' || field.standardKey === 'resolution')
+        && (field.choices ?? []).some(option => typeof option.value === 'string' && isLockedResolution(option.value)),
+      ),
+  );
+
+  useEffect(() => {
+    if (hasVisibleLockedResolution) onLockedResolutionViewed?.();
+  }, [hasVisibleLockedResolution, onLockedResolutionViewed]);
+
   // Track active sibling requirements across current effective values
   const activeConstraints: Record<string, string | number> = {};
   for (const field of schema.fields) {
@@ -92,20 +118,24 @@ export function ModelParameterPills({
   }
 
   const updateField = (field: GenerationOption, nextVal: unknown) => {
-    onChange(applyModelParamChange(model, values, field, nextVal, hasInputImage));
+    const nextValues = applyModelParamChange(model, values, field, nextVal, hasInputImage);
+    onChange(nextValues, nextValues[field.key] === undefined ? undefined : field.key);
   };
 
   const renderDynamicField = (field: GenerationOption, options?: { hideHeader?: boolean; autoClose?: boolean }) => {
     const rawOverride = values[field.key];
     const currentVal = effectiveFieldValue(model, field, values, hasInputImage);
     const hasOverride = rawOverride !== undefined && rawOverride !== '';
+    // Smart clears an optional choice. Keep model defaults and profile-derived selections intact.
+    const showSmart = inline && field.kind === 'choice' && !field.required
+      && effectiveFieldValue(model, field, { ...values, [field.key]: undefined }, hasInputImage) === undefined;
 
     const renderHeader = !options?.hideHeader && (
       <div className="om-sa-param-field-head">
         <span className="om-sa-popover-label" title={field.description ? t(field.description) : undefined}>
           {t(field.label)}
         </span>
-        {hasOverride && (
+        {hasOverride && !showSmart && (
           <Button
             variant="plain"
             type="button"
@@ -127,16 +157,40 @@ export function ModelParameterPills({
       const visibleChoices = allowedRes
         ? rawChoices.filter(c => allowedRes.includes(String(c.value)) || c.value === currentVal)
         : rawChoices;
-      const isRatioTiles = field.presentation === 'ratio';
+      const isRatioTiles = field.presentation === 'ratio' || (inline && field === geometryField);
+      // A provider's default option and an unset choice share one control.
+      const defaultChoice = showSmart
+        ? visibleChoices.find(choice => choice.value === 'default' || choice.value === 'auto')
+        : undefined;
+      const choices = showSmart
+        ? [{ value: undefined, label: t('Smart') }, ...visibleChoices.filter(choice => choice !== defaultChoice)]
+        : visibleChoices;
+      const selectedValue = currentVal === defaultChoice?.value ? undefined : currentVal;
+      const isResolutionField =
+        field.key === 'resolution'
+        || field.standardKey === 'resolution'
+        || field.key === 'size'
+        || field.standardKey === 'size';
 
       return (
         <div key={field.key} className="om-sa-mode-field">
           {renderHeader}
-          <div className={isRatioTiles ? 'om-sa-popover-pills om-sa-ratio-pills' : 'om-sa-popover-pills'}>
-            {visibleChoices.map(option => {
-              const activeOption = currentVal === option.value;
+          <div
+            className={cn('om-sa-popover-pills om-parameter-choices', isRatioTiles && 'om-sa-ratio-pills')}
+            role={inline ? 'group' : undefined}
+            aria-label={inline ? t(field.label) : undefined}
+          >
+            {choices.map(option => {
+              const isSmart = option.value === undefined;
+              const locked = Boolean(
+                !isSmart && isResolutionField && typeof option.value === 'string' && isLockedResolution?.(option.value),
+              );
+              const activeOption = !locked && selectedValue === option.value;
               const blockedByReq = activeConstraints[field.key] !== undefined && activeConstraints[field.key] !== option.value;
               const rawLabel = option.label ?? String(option.value);
+              const displayLabel = isSmart ? option.label
+                : option.value === -1 ? t('Auto') : formatParamDisplayValue(field, option.value, t);
+              const formattedLabel = isResolutionField ? formatResolutionLabel(displayLabel) : displayLabel;
               const box = isRatioTiles ? ratioPreviewBox(rawLabel) : null;
               return (
                 <Button
@@ -146,22 +200,31 @@ export function ModelParameterPills({
                   className="om-sa-popover-pill"
                   aria-pressed={activeOption}
                   data-active={activeOption || undefined}
+                  data-locked={locked || undefined}
                   disabled={blockedByReq}
                   onClick={() => {
+                    if (locked && typeof option.value === 'string') {
+                      onOpenMenuChange(null);
+                      onLockedResolutionClick?.(option.value, formattedLabel);
+                      return;
+                    }
                     updateField(field, option.value);
                     if (options?.autoClose) onOpenMenuChange(null);
                   }}
                 >
-                  {box && (
+                  {box ? (
                     <span
                       className="om-sa-ratio-mini"
                       style={{ width: `${box.width}px`, height: `${box.height}px` }}
                       aria-hidden="true"
                     />
-                  )}
+                  ) : inline && isRatioTiles ? (
+                    <RemixIcon name={isSmart ? 'fullscreen-line' : 'layout-line'} size={16} />
+                  ) : null}
                   <span>
-                    {option.value === -1 ? t('Auto') : formatParamDisplayValue(field, option.value, t)}
+                    {inline && field.standardKey === 'resolution' ? formattedLabel : displayLabel}
                   </span>
+                  {locked && <RemixIcon name="lock-line" size={11} aria-hidden="true" />}
                 </Button>
               );
             })}
@@ -185,7 +248,7 @@ export function ModelParameterPills({
       return (
         <div key={field.key} className="om-sa-mode-field">
           {renderHeader}
-          <div className="om-sa-popover-pills">
+          <div className="om-sa-popover-pills om-parameter-choices" role={inline ? 'group' : undefined} aria-label={inline ? t(field.label) : undefined}>
             {([true, false] as const).map(flag => (
               <Button
                 key={String(flag)}
@@ -318,7 +381,7 @@ export function ModelParameterPills({
         align="start"
         initialFocus={field.kind === 'text' ? undefined : false}
         aria-label={t(field.label)}
-        className="om-sa-mode-popover om-sa-ssot-popover"
+        className={cn('om-sa-mode-popover', popoverClassName)}
         trigger={
           <Button
             variant="plain"
@@ -340,6 +403,64 @@ export function ModelParameterPills({
       </Popover>
     );
   };
+
+  const parameterPanel = (
+    <div className="om-sa-mode-menu">
+      <div className="om-sa-mode-menu-head">
+        <span className="om-sa-popover-label">
+          {!inline && model ? `${model.label} · ${t('Parameters')}` : t('Parameters')}
+        </span>
+        {hasAnyOverride && (
+          <Button
+            variant="plain"
+            type="button"
+            className="om-sa-param-clear-btn"
+            onClick={() => onChange({})}
+          >
+            {t('Reset to defaults')}
+          </Button>
+        )}
+      </div>
+
+      {schema.alwaysOnAudio && (
+        <div className="om-sa-param-note-row">
+          <RemixIcon name="volume-up-line" size={14} />
+          <span>{t('Native audio · On')}</span>
+        </div>
+      )}
+
+      {inline && geometryField && renderDynamicField(geometryField)}
+      {remainingPrimary.map(field => renderDynamicField(field))}
+
+      {schema.advancedFields.length > 0 && (
+        <details
+          className="om-sa-adv-params"
+          open={advancedOpen}
+          onToggle={event => {
+            const details = event.currentTarget;
+            if (inline && details.open && !advancedOpen) details.scrollIntoView({ block: 'nearest' });
+            setAdvancedOpen(details.open);
+          }}
+        >
+          <summary className="om-sa-adv-summary">
+            <span className="om-sa-adv-summary-title">
+              <RemixIcon name="arrow-right-s-line" size={14} className="om-sa-adv-chevron" />
+              <span>{t('Advanced parameters')}</span>
+            </span>
+            <span className="om-sa-mode-menu-count">
+              {activeAdvancedCount > 0
+                ? `${activeAdvancedCount}/${schema.advancedFields.length}`
+                : schema.advancedFields.length}
+            </span>
+          </summary>
+          <div className="om-sa-adv-body">
+            {schema.advancedFields.map(field => renderDynamicField(field))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+  if (inline) return parameterPanel;
 
   return (
     <>
@@ -383,7 +504,7 @@ export function ModelParameterPills({
           align="start"
           initialFocus={false}
           aria-label={t('Parameters')}
-          className="om-sa-mode-popover om-sa-ssot-popover om-sa-params-popover"
+          className={cn('om-sa-mode-popover om-sa-params-popover', popoverClassName)}
           trigger={
             <Button
               variant="plain"
@@ -402,55 +523,7 @@ export function ModelParameterPills({
             </Button>
           }
         >
-          <div className="om-sa-mode-menu">
-            <div className="om-sa-mode-menu-head">
-              <span className="om-sa-popover-label">
-                {model ? `${model.label} · ${t('Parameters')}` : t('Parameters')}
-              </span>
-              {hasAnyOverride && (
-                <Button
-                  variant="plain"
-                  type="button"
-                  className="om-sa-param-clear-btn"
-                  onClick={() => onChange({})}
-                >
-                  {t('Reset to defaults')}
-                </Button>
-              )}
-            </div>
-
-            {schema.alwaysOnAudio && (
-              <div className="om-sa-param-note-row">
-                <RemixIcon name="volume-up-line" size={14} />
-                <span>{t('Native audio · On')}</span>
-              </div>
-            )}
-
-            {remainingPrimary.map(field => renderDynamicField(field))}
-
-            {schema.advancedFields.length > 0 && (
-              <details
-                className="om-sa-adv-params"
-                open={advancedOpen}
-                onToggle={event => setAdvancedOpen(event.currentTarget.open)}
-              >
-                <summary className="om-sa-adv-summary">
-                  <span className="om-sa-adv-summary-title">
-                    <RemixIcon name="arrow-right-s-line" size={14} className="om-sa-adv-chevron" />
-                    <span>{t('Advanced parameters')}</span>
-                  </span>
-                  <span className="om-sa-mode-menu-count">
-                    {activeAdvancedCount > 0
-                      ? `${activeAdvancedCount}/${schema.advancedFields.length}`
-                      : schema.advancedFields.length}
-                  </span>
-                </summary>
-                <div className="om-sa-adv-body">
-                  {schema.advancedFields.map(field => renderDynamicField(field))}
-                </div>
-              </details>
-            )}
-          </div>
+          {parameterPanel}
         </Popover>
       )}
     </>

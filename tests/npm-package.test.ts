@@ -1,3 +1,5 @@
+import { localRuntimeSourceFiles } from '../scripts/local-package-manifest.mjs';
+import { verifyStudioClips } from './studio-package-media.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
@@ -31,22 +33,26 @@ async function verifyPackagedLegacyIntegration(application: string) {
     await writeFile(script, `import {createServer} from 'node:http';
 import {handler} from ${url('server.ts')};
 import {WorkspaceStore} from ${url('workspace.ts')};
-const store = new WorkspaceStore(process.env.MOTION_DATA_DIR);
+const store = new WorkspaceStore(process.env.APP_DATA_DIR);
 const server = createServer((req,res) => handler(req,res,store,{}));
 await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
 try {
   const origin = 'http://127.0.0.1:' + server.address().port;
   const integration = await (await fetch(origin + '/api/integration')).json();
   const guide = await (await fetch(origin + '/connect/guide?host=codex')).text();
+  // Anonymous loopback clients only see read tools. Validate the full legacy registry in this temporary workspace.
+  const { McpTokenStore } = await import(${url('gateway/mcp-http.ts')});
+  const { token } = await new McpTokenStore(store.directory).create('Package test', 'admin', origin + '/mcp');
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token };
   const initRes = await fetch(origin + '/mcp', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    headers,
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', clientInfo: { name: 'codex', version: '1.0' }, capabilities: {} } }),
   });
   const sessionId = initRes.headers.get('mcp-session-id');
   const listRes = await fetch(origin + '/mcp', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}) },
+    headers: { ...headers, ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}) },
     body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
   });
   const listed = await listRes.json();
@@ -61,10 +67,10 @@ try {
 } finally { server.close(); }`);
     const env = {
       ...process.env,
-      MOTION_DATA_DIR: path.join(directory, 'data'),
-      OPENMOTION_TELEMETRY: '0',
+      APP_DATA_DIR: path.join(directory, 'data'),
+      APP_TELEMETRY: '0',
       OPENDESIGN_MCP_KERNEL: 'legacy',
-      MOTION_SHARED_EDITOR: '0',
+      APP_SHARED_EDITOR: '0',
     };
     const out = JSON.parse(await runFile(process.execPath, ['--experimental-strip-types', script], { env }));
     const expectedLegacy = mcpRegistry('phase1').tools.map(tool => tool.name);
@@ -95,8 +101,8 @@ globalThis.fetch = async (input, init) => {
  if (url.startsWith('http://127.0.0.1:')) return original(input, init);
  throw new Error('Unexpected network request: ' + url);
 };`);
-    const env = { ...process.env, MOTION_DATA_DIR: path.join(directory, 'data'), OPENMOTION_TELEMETRY: '0' };
-    delete env.MOTION_TEMPLATE_SOURCE;
+    const env = { ...process.env, APP_DATA_DIR: path.join(directory, 'data'), APP_TELEMETRY: '0' };
+    delete env.APP_TEMPLATE_SOURCE;
     const firstId = built.catalog.templateIds[0];
     const messages = ['openmotion_list_templates', 'openmotion_get_template'].map((name, index) => ({ jsonrpc: '2.0', id: index + 1, method: 'tools/call', params: { name, arguments: index ? { templateId: firstId } : {} } }));
     const replies = execFileSync(process.execPath, ['--import', hook, path.join(application, 'mcp.ts')], { cwd: directory, env, input: messages.map(value => JSON.stringify(value)).join('\n') + '\n', encoding: 'utf8', timeout: 30_000 }).trim().split('\n').map(line => JSON.parse(line));
@@ -113,7 +119,7 @@ globalThis.fetch = async (input, init) => {
     await writeFile(script, `import {createServer} from 'node:http';
 import {handler} from ${url('server.ts')};
 import {WorkspaceStore} from ${url('workspace.ts')};
-const store = new WorkspaceStore(process.env.MOTION_DATA_DIR);
+const store = new WorkspaceStore(process.env.APP_DATA_DIR);
 const server = createServer((req,res) => handler(req,res,store,{}));
 await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
 try {
@@ -187,6 +193,28 @@ test('release packaging rejects floating npm versions, lock drift, unpinned nati
   assert.throws(() => checkReleaseLocks(pkg, lock, browser), /Browser must match/);
 });
 
+test('checkReleaseLocks accepts pinned npm package aliases and rejects floating or mismatched aliases', async () => {
+  const pkg = await json('package.json'), lock = await json('package-lock.json'), runtime = await json('scripts/runtime-lock.json');
+  const pinned = structuredClone(pkg), pinnedLock = structuredClone(lock);
+  for (const group of ['dependencies', 'devDependencies']) {
+    for (const [name, version] of Object.entries(pinned[group] || {})) {
+      if (typeof version === 'string' && /^[\^~]/.test(version)) {
+        const resolved = pinnedLock.packages['node_modules/' + name].version;
+        pinned[group][name] = resolved;
+        pinnedLock.packages[''][group][name] = resolved;
+      }
+    }
+  }
+  checkReleaseLocks(pinned, pinnedLock, runtime);
+  const floatingAlias = structuredClone(pinned), floatingAliasLock = structuredClone(pinnedLock);
+  floatingAlias.devDependencies['open-design-ui-tabs'] = 'npm:open-design-ui@^0.2.2';
+  floatingAliasLock.packages[''].devDependencies['open-design-ui-tabs'] = 'npm:open-design-ui@^0.2.2';
+  assert.throws(() => checkReleaseLocks(floatingAlias, floatingAliasLock, runtime), /exact npm/);
+  const wrongTargetLock = structuredClone(pinnedLock);
+  wrongTargetLock.packages['node_modules/open-design-ui-tabs'].name = 'other-ui';
+  assert.throws(() => checkReleaseLocks(pinned, wrongTargetLock, runtime), /Resolved npm package/);
+});
+
 test('test npm artifacts contain their application, locked manifest and no bundled native runtime', { timeout: 180_000 }, async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'motion-npm-pack-'));
   const before = await readFile('package.json', 'utf8');
@@ -217,6 +245,13 @@ test('test npm artifacts contain their application, locked manifest and no bundl
     assert.equal(release.publicSkillRef, expectedSkillRef);
     const application = path.join(directory, 'app'), installer = path.join(directory, 'installer');
     await extractArchive(built.application, application); await extractArchive(built.installer, installer);
+    // The installer ships only scripts/, and Node cannot strip TypeScript inside node_modules.
+    for (const name of await readdir(path.join(installer, 'package/scripts'))) {
+      const source = await readFile(path.join(installer, 'package/scripts', name), 'utf8');
+      assert.ok(!source.includes('../shared/runtime-env.ts'), `${name} must import the generated runtime-env.mjs`);
+    }
+    const installerEnv = await import(pathToFileURL(path.join(installer, 'package/scripts/runtime-env.mjs')).href);
+    assert.equal(installerEnv.RuntimeEnv.nameOf('dataDir'), 'APP_DATA_DIR');
     assert.equal((await json(path.join(application, 'shared/mcp-release.json'))).profile, 'opendesign',
       'Packaged npm application must ship shared/mcp-release.json aligned with release.mcp.profile');
     assert.equal(await readFile('shared/mcp-release.json', 'utf8'), beforeMcpRelease,
@@ -237,7 +272,7 @@ test('test npm artifacts contain their application, locked manifest and no bundl
     }
     assert(Object.hasOwn(gameIndex.games, 'sky-runner'));
     await access(path.join(application, 'templates/games/tidebreaker/index.html'));
-    const sourceEnv = { ...process.env }; delete sourceEnv.MOTION_TEMPLATE_SOURCE;
+    const sourceEnv = { ...process.env }; delete sourceEnv.APP_TEMPLATE_SOURCE;
     const sourceMode = await runFile(process.execPath, ['--input-type=module', '-e', `import {templateConfig} from ${JSON.stringify(pathToFileURL(path.join(application, 'shared/template-config.ts')).href)}; process.stdout.write(templateConfig().source);`], { env: sourceEnv });
     assert.equal(sourceMode, 'hosted', 'An npm application without repository templates must read the latest hosted catalog');
     await assert.rejects(readFile(path.join(application, 'library/templates/catalog/catalog.json')), { code: 'ENOENT' });
@@ -290,11 +325,17 @@ test('test npm artifacts contain their application, locked manifest and no bundl
     }
     assert.equal((await json(path.join(application, 'package-lock.json'))).packages[''].version, version);
     const installedLock = await json(path.join(application, 'package-lock.json'));
+    for (const name of ['@aws-sdk/client-s3', 'bullmq', 'drizzle-orm', 'ioredis', 'pg']) {
+      assert(!Object.hasOwn(installedLock.packages[''].dependencies, name), `Hosted service dependency in local manifest: ${name}`);
+    }
+    for (const name of ['@powerformer-internal/pilot-sdk', '@powerformer-internal/shelf-sdk']) {
+      assert(!Object.hasOwn(installedLock.packages, `node_modules/${name}`), `Private SDK in local dependency tree: ${name}`);
+    }
     for (const name of ['@phosphor-icons/react', '@base-ui/react', '@codemirror/view', 'dockview-react', 'mediabunny']) {
       assert.equal(installedLock.packages['node_modules/' + name].dev, true,
         'Prebuilt Studio must not redownload its build-only dependency at setup: ' + name);
     }
-    for (const name of ['hyperframes', '@hyperframes/core', '@hyperframes/studio-server', 'gsap', 'puppeteer-core', 'fontkit']) {
+    for (const name of ['hyperframes', '@hyperframes/core', '@hyperframes/studio-server', 'gsap', 'puppeteer-core', 'fontkit', '@powerformer/vela-cli']) {
       assert.notEqual(installedLock.packages['node_modules/' + name].dev, true,
         'Editing/export runtime must remain installable in production: ' + name);
     }
@@ -349,8 +390,13 @@ test('test npm artifacts contain their application, locked manifest and no bundl
     }
     assert(!entryPaths.some(parts => parts.some(part => part.startsWith('.env'))), 'Environment files must not ship');
     assert(!entryPaths.some(parts => parts.includes('.motion-data')), 'Workspace data must not ship');
-    const nonRuntimePackageEntries = entryNames.filter(file => !file.startsWith('packages/multimodal-models/src/') && !/^templates\/games\/[^/]+\/src\//.test(file)).join('\n');
-    assert(!/(^|\/)(tests|src)\//.test(nonRuntimePackageEntries), 'Development sources and fixtures must not ship');
+    for (const file of entryNames) {
+      if (file.endsWith('/')) continue;
+      assert(!/(^|\/)tests\//.test(file), 'Test fixtures must not ship: ' + file);
+      if (!/(^|\/)src\//.test(file) || localRuntimeSourceFiles.includes(file)) continue;
+      assert(/^packages\/(multimodal-models|opengame-sdk)\/src\/|^templates\/games\/[^/]+\/src\//.test(file),
+        'Unexpected development source: ' + file);
+    }
     for (const script of ['measure_frame.mjs', 'register_motion.py', 'measure_motion.py', 'observe_marks.py', 'vision-tools.mjs']) {
       const filename = 'skills/openmotion-video/scripts/' + script;
       assert(entries.includes(filename), 'Missing recreation helper: ' + script);
@@ -360,7 +406,9 @@ test('test npm artifacts contain their application, locked manifest and no bundl
     assert(entries.includes('skills/openmotion-video/assets/reconstruction.js'));
     assert(entries.includes('studio/build/index.html'));
     assert.doesNotMatch(entries, /studio\/build\/editor-assets\/three-js-.*\.webp/);
-    assert.doesNotMatch(entries, /studio\/build\/.*\.(?:mp4|webm|gif)$/m);
+    assert.doesNotMatch(entries, /studio\/(?:public|build)\/editor-assets\/epm-/);
+    const studioClips = entries.match(/studio\/build\/[^\r\n]*\.(?:mp4|webm|gif)$/gm) ?? [];
+    await verifyStudioClips(studioClips, application);
     assert(entries.includes('studio/skill-cover-attribution.md'));
     assert(entries.includes('scripts/inline-onboarding.mjs'));
     assert(entries.includes('mcp-ui/template-recommendations/inline.fragment.html'));

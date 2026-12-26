@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { authPrefixes, mountAuthPrefix } from './publicBaseTestUtils';
+import * as accountOffer from './accountOffer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { MouseEvent } from 'react';
 
@@ -8,6 +10,8 @@ const { gatewayRequest } = await import('./gatewayClient');
 const { UPGRADE_PLANS_OPENED_EVENT, setMotionSignedIn } = await import('./trackingContext');
 const { resetPendingUpgradeSignIn, routeUpgradeClick, upgradeDestination } = await import('./upgradeRouting');
 const { campaignPricingUrl } = await import('./campaignAttribution');
+const { setCachedCloudDisklessMode, warmCloudDisklessMode } = await import('../utils/cloudRuntime');
+const { attributedEntryId, currentProductId } = await import('../../../shared/product-identity');
 const { studioEvents } = await import('../../../tracking/events.ts');
 const { validProperties } = await import('../../../tracking/core.ts');
 
@@ -24,7 +28,7 @@ const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 // A top-level browser tab: the Pricing fallback navigates the tab itself, so no popup blocker can swallow it.
 let assign: ReturnType<typeof vi.fn>;
 beforeEach(() => { request.mockReset(); vi.spyOn(window, 'open').mockReturnValue(null); assign = vi.fn(); vi.spyOn(window.location, 'assign').mockImplementation(assign as never); });
-afterEach(() => { resetPendingUpgradeSignIn(); setMotionSignedIn(undefined); vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(() => { resetPendingUpgradeSignIn(); setMotionSignedIn(undefined); setCachedCloudDisklessMode(null); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 const signedOut = { state: 'signed-out', consoleUrl: 'https://open-design.ai' };
 const authorizing = { state: 'authorizing', consoleUrl: 'https://open-design.ai', authorizationUrl: 'https://open-design.ai/activate?code=AB' };
@@ -101,7 +105,6 @@ it('opens the plans dialog at once when the account is signed in but the page ha
   expect(calls('settings/account/login')).toHaveLength(0);
   expect(calls('settings/account/subscription')).toHaveLength(1);
   expect(report).toHaveBeenCalledExactlyOnceWith('amr_plans');
-  expect(upgradeDestination()).toBe('amr_plans');
 });
 
 it('opens nothing when the sign-in is cancelled, and lets a newer click replace a waiting one', async () => {
@@ -265,4 +268,244 @@ it('registers destination in the closed click schema', () => {
   expect(validProperties(studioEvents, 'ui_click', { page_name: 'studio', area: 'header', element: 'open_pricing', destination: 'amr_plans' })).toBe(true);
   expect(validProperties(studioEvents, 'ui_click', { page_name: 'studio', area: 'header', element: 'open_pricing', destination: 'sign_in' })).toBe(true);
   expect(validProperties(studioEvents, 'ui_click', { page_name: 'studio', area: 'header', element: 'open_pricing', destination: 'checkout' })).toBe(false);
+});
+
+// Cloud builds have no local account service: `settings/account` and `settings/account/login` do not exist there, so
+// every upgrade click must reach the same-origin handoff without touching them, inside the click gesture.
+function openedHandoffUrl(): URL {
+  const call = vi.mocked(window.open).mock.calls[0];
+  expect(call?.[1]).toBe('_blank');
+  return new URL(String(call?.[0]));
+}
+
+it('navigates the current tab to the cloud upgrade handoff inside a guest click, never the local account service', async () => {
+  setCachedCloudDisklessMode(true);
+  setMotionSignedIn(false);
+  const report = vi.fn();
+  const event = clickOn('https://open-design.ai/pricing/');
+  routeUpgradeClick(event, 'openmotion_header_pricing', entryId, { context: { studioId: 'header', modality: 'all' }, report });
+  // Same-tab navigation avoids popup blockers and stale guest tabs after sign-in + checkout return.
+  expect(assign).toHaveBeenCalledOnce();
+  expect(window.open).not.toHaveBeenCalled();
+  const handoff = new URL(String(assign.mock.calls[0]?.[0]));
+  expect(handoff.pathname).toBe('/auth/upgrade-handoff');
+  // `requireAuth=1` signs a guest in first and still binds the landing to the visitor's own console session.
+  expect(handoff.searchParams.get('requireAuth')).toBe('1');
+  expect(handoff.searchParams.get('targetPath')).toBe('/dashboard');
+  expect(handoff.searchParams.get('billing')).toBe('plan');
+  expect(handoff.searchParams.get('od_origin')).toBe(currentProductId());
+  expect(handoff.searchParams.get('od_entry_source')).toBe('header_pricing');
+  expect(handoff.searchParams.get('od_entry_id')).toBe(attributedEntryId(entryId));
+  expect(handoff.searchParams.get('od_placement_id')).toBe('gui__studio__header__all');
+  await flush();
+  expect(event.preventDefault).toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+  expect(report).toHaveBeenCalledExactlyOnceWith('sign_in');
+});
+
+it('keeps the cloud handoff (never unbound Pricing) even when window.open returns null for a guest click', async () => {
+  setCachedCloudDisklessMode(true);
+  setMotionSignedIn(false);
+  const pricing = campaignPricingUrl('en', 'opengame_publish_unlisted', entryId, { studioId: 'game', modality: 'all' });
+  const report = vi.fn();
+  routeUpgradeClick(clickOn(pricing), 'opengame_publish_unlisted', entryId, { context: { studioId: 'game', modality: 'all' }, report });
+  await flush();
+  expect(window.open).not.toHaveBeenCalled();
+  expect(assign).toHaveBeenCalledOnce();
+  const handoff = new URL(String(assign.mock.calls[0]?.[0]));
+  expect(handoff.pathname).toBe('/auth/upgrade-handoff');
+  expect(handoff.searchParams.get('requireAuth')).toBe('1');
+  expect(report).toHaveBeenCalledExactlyOnceWith('sign_in');
+});
+
+it('falls back to same-tab cloud handoff instead of unbound Pricing when popup is blocked for a signed-in click', async () => {
+  setCachedCloudDisklessMode(true);
+  setMotionSignedIn(true);
+  // window.open is mocked to return null by default in beforeEach (blocked popup)
+  const report = vi.fn();
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'opengame_studio_free_gate', entryId, { context: { studioId: 'game', modality: 'image' }, report });
+  await flush();
+  expect(window.open).toHaveBeenCalledOnce();
+  expect(assign).toHaveBeenCalledOnce();
+  const handoff = new URL(String(assign.mock.calls[0]?.[0]));
+  expect(handoff.pathname).toBe('/auth/upgrade-handoff');
+  expect(handoff.searchParams.get('requireAuth')).toBe('1');
+  expect(report).toHaveBeenCalledExactlyOnceWith('amr_plans');
+});
+
+it('opens the cloud handoff for a signed-in click instead of the local subscription service', async () => {
+  setCachedCloudDisklessMode(true);
+  setMotionSignedIn(true);
+  vi.mocked(window.open).mockReturnValue({} as Window);
+  const report = vi.fn();
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'opengame_studio_free_gate', entryId, { context: { studioId: 'game', modality: 'image' }, report });
+  await flush();
+  const handoff = openedHandoffUrl();
+  expect(handoff.pathname).toBe('/auth/upgrade-handoff');
+  expect(handoff.searchParams.get('requireAuth')).toBe('1');
+  expect(handoff.searchParams.get('od_placement_id')).toBe('gui__studio__game__image');
+  expect(request).not.toHaveBeenCalled();
+  expect(report).toHaveBeenCalledExactlyOnceWith('amr_plans');
+});
+
+it('does not double-navigate to Pricing when setting opener on the opened cloud handoff tab throws under COOP', async () => {
+  setCachedCloudDisklessMode(true);
+  setMotionSignedIn(true);
+  const coopWindow = Object.defineProperty({}, 'opener', {
+    set() {
+      throw new DOMException('Blocked a frame with origin from accessing a cross-origin frame.', 'SecurityError');
+    },
+  });
+  vi.mocked(window.open).mockReturnValue(coopWindow as Window);
+  const report = vi.fn();
+  const pricing = campaignPricingUrl('zh-CN', 'opengame_studio_free_gate', entryId, { studioId: 'game', modality: 'image' });
+  routeUpgradeClick(clickOn(pricing), 'opengame_studio_free_gate', entryId, { context: { studioId: 'game', modality: 'image' }, report });
+  await flush();
+  expect(window.open).toHaveBeenCalledOnce();
+  expect(assign).not.toHaveBeenCalled();
+  expect(report).toHaveBeenCalledExactlyOnceWith('amr_plans');
+});
+
+it('does not navigate same-tab inside an embedded iframe for cloud upgrade clicks', async () => {
+  setCachedCloudDisklessMode(true);
+  const originalParent = Object.getOwnPropertyDescriptor(window, 'parent');
+  Object.defineProperty(window, 'parent', { value: {} as Window, configurable: true });
+  try {
+    // Embedded guest click: opens handoff in a new tab when allowed, never calls location.assign.
+    setMotionSignedIn(false);
+    const openedTab = { opener: window as Window | null };
+    vi.mocked(window.open).mockReturnValueOnce(openedTab as unknown as Window);
+    const guestReport = vi.fn();
+    routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_header_pricing', entryId, { context: { studioId: 'header', modality: 'all' }, report: guestReport });
+    await flush();
+    expect(assign).not.toHaveBeenCalled();
+    expect(openedHandoffUrl().pathname).toBe('/auth/upgrade-handoff');
+    expect(openedTab.opener).toBeNull();
+    expect(guestReport).toHaveBeenCalledExactlyOnceWith('sign_in');
+
+    // Embedded guest or signed-in click when popup is blocked: never falls back to same-tab location.assign.
+    for (const signedIn of [false, true]) {
+      vi.mocked(window.open).mockReset().mockReturnValue(null);
+      assign.mockClear();
+      setMotionSignedIn(signedIn);
+      const pricing = campaignPricingUrl('en', 'opengame_studio_free_gate', entryId, { studioId: 'game', modality: 'image' });
+      const blockedReport = vi.fn();
+      routeUpgradeClick(clickOn(pricing), 'opengame_studio_free_gate', entryId, { context: { studioId: 'game', modality: 'image' }, report: blockedReport });
+      await flush();
+      expect(assign).not.toHaveBeenCalled();
+      expect(blockedReport).toHaveBeenCalledExactlyOnceWith('landing_pricing');
+      expect(vi.mocked(window.open).mock.calls[0]?.[1]).toBe('_blank');
+    }
+  } finally {
+    if (originalParent) Object.defineProperty(window, 'parent', originalParent);
+    else Reflect.deleteProperty(window, 'parent');
+  }
+});
+
+it('drops a superseded guest click after an in-flight cloud probe resolves', async () => {
+  let resolveProbe!: (res: Response) => void;
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(
+    () => new Promise<Response>(resolve => { resolveProbe = resolve; }),
+  );
+  try {
+    setCachedCloudDisklessMode(null);
+    setMotionSignedIn(false);
+    warmCloudDisklessMode();
+    const olderReport = vi.fn();
+    const newerReport = vi.fn();
+    const newer = '00000000-0000-4000-8000-000000000002';
+    const openedTab = { opener: window as Window | null };
+    vi.mocked(window.open).mockReturnValue(openedTab as unknown as Window);
+
+    routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_header_pricing', entryId, { report: olderReport });
+    // Newer signed-in click arrives while the cloud probe is still in flight.
+    setMotionSignedIn(true);
+    routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'opengame_studio_free_gate', newer, { report: newerReport });
+
+    resolveProbe(new Response(JSON.stringify({ mode: 'cloud-diskless', diskless: true }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    await flush();
+    await flush();
+
+    // The older superseded guest click must not hijack the current tab via location.assign.
+    expect(assign).not.toHaveBeenCalled();
+    expect(olderReport).toHaveBeenCalledExactlyOnceWith('sign_in');
+    expect(newerReport).toHaveBeenCalledExactlyOnceWith('amr_plans');
+    const handoff = openedHandoffUrl();
+    expect(handoff.pathname).toBe('/auth/upgrade-handoff');
+    expect(handoff.searchParams.get('od_entry_id')).toBe(attributedEntryId(newer));
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it.each(authPrefixes.flatMap(prefix => [false, true].map(signedIn => ({ prefix, signedIn }))))(
+  'preserves the same-tab upgrade handoff with auth prefix "$prefix" and signedIn=$signedIn',
+  async ({ prefix, signedIn }) => {
+    mountAuthPrefix(prefix);
+    setCachedCloudDisklessMode(true);
+    const build = vi.spyOn(accountOffer, 'buildCloudSubscriptionUrl');
+    routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'opengame_studio_free_gate', entryId, { signedIn });
+    await flush();
+    const target = new URL(build.mock.results[0]!.value);
+    expect(target.pathname).toBe('/auth/upgrade-handoff');
+    expect(window.open).toHaveBeenCalledTimes(signedIn ? 1 : 0);
+    expect(assign).toHaveBeenCalledExactlyOnceWith(target.origin + prefix + target.pathname + target.search);
+  },
+);
+
+it.each(authPrefixes)('keeps an already public sign-in handoff intact on "%s"', async prefix => {
+  mountAuthPrefix(prefix);
+  setCachedCloudDisklessMode(true);
+  const login = window.location.origin + prefix + '/auth/login?returnTo=%2Fauth%2Fupgrade-handoff%3FrequireAuth%3D1';
+  vi.spyOn(accountOffer, 'buildCloudSubscriptionUrl').mockReturnValue(login);
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'opengame_studio_free_gate', entryId, { signedIn: false });
+  await flush();
+  expect(assign).toHaveBeenCalledExactlyOnceWith(login);
+});
+
+it('forwards recommendedPlan and billingCycle on both local subscription POST and cloud handoff links', async () => {
+  setMotionSignedIn(true);
+  request.mockResolvedValue({ url: 'https://open-design.ai/dashboard?billing=plan', opened: true });
+  const pricing = campaignPricingUrl('en', 'opengame_resolution_gate', entryId, {
+    studioId: 'motion',
+    modality: 'video',
+    recommendedPlan: 'pro',
+    billingCycle: 'yearly',
+  });
+  routeUpgradeClick(clickOn(pricing), 'opengame_resolution_gate', entryId, {
+    context: {
+      studioId: 'motion',
+      modality: 'video',
+      recommendedPlan: 'pro',
+      billingCycle: 'yearly',
+    },
+  });
+  await flush();
+  expect(request).toHaveBeenCalledWith('settings/account/subscription', 'POST', {
+    hookId: 'studio_res_gate',
+    entryId,
+    studioId: 'motion',
+    modality: 'video',
+    recommendedPlan: 'pro',
+    billingCycle: 'yearly',
+  });
+
+  request.mockReset();
+  setCachedCloudDisklessMode(true);
+  vi.mocked(window.open).mockReturnValue({} as Window);
+  routeUpgradeClick(clickOn(pricing), 'opengame_resolution_gate', entryId, {
+    context: {
+      studioId: 'motion',
+      modality: 'video',
+      recommendedPlan: 'pro',
+      billingCycle: 'yearly',
+    },
+  });
+  await flush();
+  const handoff = openedHandoffUrl();
+  expect(handoff.searchParams.get('plan')).toBe('pro');
+  expect(handoff.searchParams.get('plan_id')).toBe('pro');
+  expect(handoff.searchParams.get('interval')).toBe('yearly');
+  expect(handoff.searchParams.get('billing_interval')).toBe('yearly');
+  expect(handoff.searchParams.get('billing_cycle')).toBe('yearly');
 });

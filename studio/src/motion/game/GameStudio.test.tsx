@@ -1,17 +1,25 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { setCachedCloudDisklessMode } from '../../utils/cloudRuntime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiUrl } from '../../../../shared/api-paths';
 import type { GameCard, GameCreated } from '../../../../shared/game-contract';
 import type { AccountSummary } from '../../../../shared/provider-directory';
 import { currentProductId } from '../../../../shared/product-identity';
 import { I18nProvider } from '../../i18n/I18n';
 import { WorkspaceChromeContext, type WorkspaceChrome } from '../WorkspaceChromeContext';
+import {
+  clearActiveTemplateAttribution,
+  readActiveTemplateAttribution,
+  rememberActiveTemplateAttribution,
+} from '../entitlementAttribution';
 import { MonetizationGateModal } from '../monetization/MonetizationGateModal';
 import {
   closeMonetizationGate,
   getMonetizationGateSnapshot,
 } from '../monetization/monetizationGateBus';
+import { clearGamePreviewOriginCache } from './gameCatalogRuntime';
 import { detectGameMonetizationGate, GameStudio, isAuthRequiredError } from './GameStudio';
 
 const mocks = vi.hoisted(() => ({
@@ -125,7 +133,7 @@ describe('GameStudio error classifiers', () => {
       modality: 'video',
     });
     expect(detectGameMonetizationGate(Object.assign(new Error('Requires OpenDesign Plus'), { status: 403, code: 'PLAN_REQUIRED' }))).toMatchObject({
-      kind: 'balance',
+      kind: 'plan',
       reason: 'plan_not_included',
       hookId: 'studio_free_gate',
       pageName: 'creative_studio',
@@ -150,6 +158,7 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
   beforeEach(() => {
     vi.clearAllMocks();
     closeMonetizationGate();
+    clearActiveTemplateAttribution();
     window.history.replaceState(null, '', '/studios/game');
     (window as unknown as { __OM_SOURCE_PRODUCT__?: string }).__OM_SOURCE_PRODUCT__ = 'opengame';
 
@@ -187,7 +196,7 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
         };
         return jsonResponse(currentAccount);
       }
-      if (url === '/motion-api/games' && method === 'GET') {
+      if (url === '/cloud-api/games' && method === 'GET') {
         return jsonResponse({ games: [templateGame, myGame] });
       }
       if (/^\/motion-api\/games\/[^/]+\/preview-url/.test(url) && method === 'GET') {
@@ -254,14 +263,49 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
     });
     container.remove();
     closeMonetizationGate();
+    clearActiveTemplateAttribution();
     delete (window as unknown as { __OM_SOURCE_PRODUCT__?: string }).__OM_SOURCE_PRODUCT__;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
+  it('prefetches the same signed entry that the Studio tile opens in the iframe', async () => {
+    vi.useFakeTimers();
+    setCachedCloudDisklessMode(true);
+    const previewRequests: string[] = [];
+    customFetchHandler = url => {
+      if (!url.includes(`/games/${templateGame.id}/preview-url`)) return null;
+      previewRequests.push(url);
+      return jsonResponse({ url: apiUrl(`games/${templateGame.id}/play/~t/om_gpt_test/index.html?rev=published`) });
+    };
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <GameStudio onExplore={vi.fn()} onOpenMcp={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+      const tile = container.querySelector<HTMLButtonElement>(`[data-game-preview-id="${templateGame.id}"] .om-game-tile-cover`)!;
+      act(() => tile.focus());
+      await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+      const link = document.head.querySelector<HTMLLinkElement>('link[rel="prefetch"]')!;
+      const href = link.href;
+      link.dispatchEvent(new Event('load'));
+      expect(document.querySelector('.om-game-project iframe')).toBeNull();
+      await act(async () => tile.click());
+      expect(document.querySelector<HTMLIFrameElement>('.om-game-project iframe')?.src).toBe(href);
+      expect(previewRequests).toHaveLength(1);
+    } finally {
+      clearGamePreviewOriginCache();
+      setCachedCloudDisklessMode(null);
+      vi.useRealTimers();
+    }
+  });
+
   it('renders StudioFreeGateCard with opengame-* attribution for Free accounts and opens MonetizationGateModal from real HTTP 402 responses through motionApi', async () => {
     customFetchHandler = (url, method) => {
-      if (url === '/motion-api/games' && method === 'POST') {
+      if (url === '/cloud-api/games' && method === 'POST') {
         return jsonResponse({ error: 'Insufficient balance', code: 'BALANCE_LOW' }, 402);
       }
       return null;
@@ -292,14 +336,9 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
     expect(url.searchParams.get('od_placement_id')).toBe('gui__studio__game__all');
     expect(url.searchParams.has('utm_source')).toBe(false);
 
-    // Manage subscription forwards to workspace subscription settings.
-    const manageBtn = [...freeGate!.querySelectorAll<HTMLButtonElement>('button')].find(btn =>
-      btn.textContent?.includes('Manage subscription'),
-    )!;
-    await act(async () => {
-      manageBtn.click();
-    });
-    expect(chrome.openSubscriptionSettings).toHaveBeenCalledTimes(1);
+    // Proactive inline bar omits redundant "Signed in;" and "Manage subscription" chrome.
+    expect(freeGate!.textContent).not.toContain('Signed in;');
+    expect(freeGate!.textContent).not.toContain('Manage subscription');
 
     // Submitting a game that hits real HTTP 402 through motionApi opens MonetizationGateModal with studioId='game'.
     const sendBtn = container.querySelector<HTMLButtonElement>('.om-game-hero .om-game-send')!;
@@ -319,6 +358,156 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
     expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
+  async function editDraft(value: string) {
+    const input = container.querySelector<HTMLTextAreaElement>('.om-game-hero textarea')!;
+    expect(input.disabled).toBe(false);
+    expect(input.readOnly).toBe(false);
+    await act(async () => {
+      input.focus();
+      expect(document.activeElement).toBe(input);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    // The dock mirrors React state, so changing only the DOM value cannot pass.
+    expect(container.querySelector<HTMLTextAreaElement>('.om-game-hero textarea')?.value).toBe(value);
+    expect(container.querySelector<HTMLTextAreaElement>('.om-game-dock textarea')?.value).toBe(value);
+  }
+
+  describe.each(['creation', 'template remix'] as const)('%s', action => {
+    beforeEach(() => {
+      // Exercise the template controls without loading a game from a local preview server.
+      const { settings } = window.happyDOM;
+      const previous = settings.enableIframePageLoading;
+      settings.enableIframePageLoading = false;
+      return () => { settings.enableIframePageLoading = previous; };
+    });
+
+    it.each([
+      [402, 'insufficient_balance', 'Request declined'],
+      [429, 'rate_limited', 'Too many requests'],
+      [503, 'service_unavailable', 'Service unavailable'],
+    ] as const)(`ODSM-202 handles game ${action} HTTP %i without confusing service failures with low balance`, async (status, code, error) => {
+      const remix = action === 'template remix';
+      const attempts: Array<{ url: string; body: unknown }> = [];
+      const transactions: string[] = [];
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      const initialUrl = window.location.href;
+      customFetchHandler = (url, method, init) => {
+        if (method === 'POST' && /^\/cloud-api\/games(?:\/[^/]+\/remix)?$/.test(url)) {
+          attempts.push({ url, body: JSON.parse(String(init?.body)) });
+          return jsonResponse({ error, code }, status);
+        }
+        if (/upgrade-handoff|checkout|recharge|payment|purchase|top-?up|orders/i.test(url)) {
+          transactions.push(url);
+          return jsonResponse({ error: 'Unexpected transaction' }, 400);
+        }
+        return null;
+      };
+      await act(async () => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <WorkspaceChromeContext.Provider value={makeChrome()}>
+              <GameStudio onExplore={vi.fn()} onOpenMcp={vi.fn()} />
+              <MonetizationGateModal />
+            </WorkspaceChromeContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      await flushUi();
+      const draft = 'Add a moonlit track to Neon Drifter';
+      await editDraft(draft);
+      if (remix) {
+        const tile = container.querySelector<HTMLButtonElement>(`[data-game-preview-id="${templateGame.id}"] .om-game-tile-cover`)!;
+        await act(async () => tile.click());
+        await flushUi();
+        expect(new URL(window.location.href).searchParams.get('game')).toBe(templateGame.id);
+        const toolbar = document.querySelector('footer[role="toolbar"][aria-label="Game actions"]')!;
+        const button = [...toolbar.querySelectorAll('button')].find(btn => btn.textContent?.includes('Remix'))!;
+        await act(async () => button.click());
+      } else {
+        await act(async () => container.querySelector<HTMLButtonElement>('.om-game-hero .om-game-send')!.click());
+      }
+      await flushUi();
+
+      expect(attempts).toEqual([{
+        url: remix ? `/cloud-api/games/${templateGame.id}/remix` : '/cloud-api/games',
+        body: remix ? expect.any(Object) : expect.objectContaining({ prompt: draft }),
+      }]);
+      expect(container.querySelector<HTMLTextAreaElement>('.om-game-hero textarea')?.value).toBe(draft);
+      const expectedUrl = new URL(initialUrl);
+      if (remix) expectedUrl.searchParams.set('game', templateGame.id);
+      expect(window.location.href).toBe(expectedUrl.href);
+      const dialog = document.querySelector('[data-testid="balance-gate-dialog"]');
+      const retry = 'Action not completed. Please try again.';
+      if (status === 402) {
+        expect(getMonetizationGateSnapshot()).toMatchObject({ kind: 'balance', reason: 'insufficient_balance' });
+        expect(dialog?.textContent).toContain('Credits required to continue');
+        expect(dialog?.querySelector('[data-testid="monetization-gate-cta"]')).not.toBeNull();
+        expect(document.body.textContent).not.toContain(retry);
+      } else {
+        expect(getMonetizationGateSnapshot()).toBeNull();
+        expect(dialog).toBeNull();
+        expect(document.body.textContent).toContain(retry);
+        if (remix) {
+          const back = document.querySelector<HTMLButtonElement>('.om-game-project [aria-label="All games"]')!;
+          await act(async () => back.click());
+          await flushUi();
+        }
+        expect(container.querySelector<HTMLTextAreaElement>('.om-game-hero textarea')?.value).toBe(draft);
+        await editDraft('Add a sunrise track with two hairpin turns');
+        expect(container.querySelector<HTMLButtonElement>('.om-game-hero .om-game-send')?.disabled).toBe(false);
+        expect(window.location.href).toBe(initialUrl);
+      }
+      expect(attempts).toHaveLength(1);
+      expect(transactions).toHaveLength(0);
+      expect(open).not.toHaveBeenCalled();
+    });
+  });
+
+  it('in the cloud, sends the brief and its options to the Agent instead of creating a game first', async () => {
+    const posts: string[] = [];
+    customFetchHandler = (url, method) => {
+      if (method === 'POST') posts.push(url);
+      return null;
+    };
+    setCachedCloudDisklessMode(true);
+    try {
+      const chrome = makeChrome();
+      await act(async () => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <WorkspaceChromeContext.Provider value={chrome}>
+              <GameStudio onExplore={vi.fn()} onOpenMcp={vi.fn()} />
+            </WorkspaceChromeContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      await flushUi();
+      const textarea = container.querySelector<HTMLTextAreaElement>('.om-game-hero textarea')!;
+      await act(async () => {
+        // Confirm the preselected landscape ratio without changing its value.
+        container.querySelector<HTMLButtonElement>('.om-game-hero [role=radio][aria-checked=true]')!.click();
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, 'Dodge falling stars');
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('.om-game-hero .om-game-send')!.click();
+      });
+      await flushUi();
+      expect(posts.filter(url => url === '/cloud-api/games')).toEqual([]);
+      expect(chrome.openInSuperAgent).toHaveBeenCalledWith(expect.objectContaining({
+        prompt: 'Dodge falling stars', mode: 'game', newChat: true, autoSend: true,
+        contextTags: expect.arrayContaining([
+          expect.objectContaining({ label: 'Shooter', source: 'default' }),
+          expect.objectContaining({ label: '16:9', source: 'explicit' }),
+          expect.objectContaining({ label: 'Single player', source: 'default' }),
+        ]),
+      }));
+    } finally {
+      setCachedCloudDisklessMode(null);
+    }
+  });
+
   it('opens the sign-in modal on real HTTP 401 AUTH_REQUIRED, refreshes billing via useAccountSignIn to reveal Free plan gate, and retries create', async () => {
     currentAccount = { state: 'signed-out', consoleUrl: 'https://open-design.ai' };
     refreshedAccount = {
@@ -333,7 +522,7 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
     };
     let createAttempts = 0;
     customFetchHandler = (url, method) => {
-      if (url === '/motion-api/games' && method === 'POST') {
+      if (url === '/cloud-api/games' && method === 'POST') {
         createAttempts += 1;
         if (createAttempts === 1) {
           return jsonResponse({ error: 'Authentication required', code: 'AUTH_REQUIRED' }, 401);
@@ -400,7 +589,7 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
   it('opens the sign-in modal when favorite fails with real HTTP 401 AUTH_REQUIRED inside GameProject', async () => {
     currentAccount = { state: 'signed-out', consoleUrl: 'https://open-design.ai' };
     customFetchHandler = (url, method) => {
-      if (url === `/motion-api/games/${templateGame.id}/favorite` && method === 'POST') {
+      if (url === `/cloud-api/games/${templateGame.id}/favorite` && method === 'POST') {
         return jsonResponse({ error: 'AUTH_REQUIRED', code: 'AUTH_REQUIRED' }, 401);
       }
       return null;
@@ -566,7 +755,7 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
   it('opens MonetizationGateModal with plan-upgrade copy (not depleted credits) on HTTP 403 PLAN_REQUIRED remix and never copies localhost when offline', async () => {
     const chrome = makeChrome();
     customFetchHandler = (url, method) => {
-      if (url === `/motion-api/games/${templateGame.id}/remix` && method === 'POST') {
+      if (url === `/cloud-api/games/${templateGame.id}/remix` && method === 'POST') {
         return jsonResponse({ error: 'Requires OpenDesign Plus', code: 'PLAN_REQUIRED' }, 403);
       }
       return null;
@@ -593,14 +782,14 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
     await flushUi();
 
     expect(getMonetizationGateSnapshot()).toMatchObject({
-      kind: 'balance',
+      kind: 'plan',
       reason: 'plan_not_included',
       hookId: 'studio_free_gate',
       pageName: 'creative_studio',
       studioId: 'game',
       modality: 'all',
     });
-    const dialog = document.querySelector('[data-testid="balance-gate-dialog"]')!;
+    const dialog = document.querySelector('[data-testid="plan-gate-dialog"]')!;
     expect(dialog).not.toBeNull();
     expect(dialog.textContent).toContain('Upgrade to Plus');
     expect(dialog.textContent).toContain('Upgrade to Plus to generate 3D assets, game art, SFX, music, and video.');
@@ -609,13 +798,14 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
     const cta = dialog.querySelector<HTMLAnchorElement>('[data-testid="monetization-gate-cta"]')!;
     expect(cta.textContent).toContain('Upgrade plan');
     expect(new URL(cta.href).searchParams.get('od_entry_source')).toBe('studio_free_gate');
+    expect(new URL(cta.href).searchParams.get('plan')).toBe('plus');
 
     // When the local service is offline, Share notifies instead of copying a localhost URL.
     await act(async () => {
       closeMonetizationGate();
     });
     customFetchHandler = (url, method) => {
-      if (url === '/motion-api/games' && method === 'GET') {
+      if (url === '/cloud-api/games' && method === 'GET') {
         return Promise.reject(new TypeError('Failed to fetch'));
       }
       return null;
@@ -655,7 +845,7 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
       consoleUrl: 'https://open-design.ai',
     };
     customFetchHandler = (url, method) => {
-      if (url === '/motion-api/games' && method === 'POST') {
+      if (url === '/cloud-api/games' && method === 'POST') {
         return jsonResponse({ error: 'Authentication required', code: 'AUTH_REQUIRED' }, 401);
       }
       if (url === '/motion-api/settings/account/cancel' && method === 'POST') {
@@ -723,5 +913,122 @@ describe('GameStudio end-to-end transport: monetization gates, 401 sign-in modal
     });
 
     expect(uiClicks.some(p => p.page_name === 'settings')).toBe(false);
+  });
+
+  it('never attributes blank mine games as templates during guest sign-in, while preserving remixOf for remixed mine games', async () => {
+    const remixedMine = makeGame({
+      id: 'my-remixed-racer',
+      title: 'My Remixed Racer',
+      source: 'mine',
+      remixOf: templateGame.id,
+    });
+    currentAccount = { state: 'signed-out', consoleUrl: 'https://open-design.ai' };
+    customFetchHandler = (url, method) => {
+      if (url === '/cloud-api/games' && method === 'GET') {
+        return jsonResponse({ games: [templateGame, myGame, remixedMine] });
+      }
+      return null;
+    };
+
+    try {
+      // 1. Blank `source: 'mine'` game (no remixOf): guest sign-in must not store tpl_<blankGameId> or leak it into later upgrade URLs.
+      rememberActiveTemplateAttribution({ gameId: 'stale-catalog-template' });
+      const chrome = makeChrome();
+      await act(async () => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <WorkspaceChromeContext.Provider value={chrome}>
+              <GameStudio onExplore={vi.fn()} onOpenMcp={vi.fn()} initialGameId={myGame.id} />
+            </WorkspaceChromeContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      await flushUi();
+      expect(readActiveTemplateAttribution()).toBeNull();
+
+      const blankSignInGate = document.querySelector('[data-testid="game-detail-signin-gate"]');
+      expect(blankSignInGate).not.toBeNull();
+      const blankGuestPricingUrl = new URL(blankSignInGate!.querySelector<HTMLAnchorElement>('a[href*="pricing"]')!.href);
+      expect(blankGuestPricingUrl.searchParams.get('od_placement_id')).toBe('gui__studio__game__all');
+      expect(blankGuestPricingUrl.searchParams.has('game_id')).toBe(false);
+
+      await act(async () => {
+        blankSignInGate!.querySelector<HTMLButtonElement>('button')!.click();
+      });
+      await flushUi();
+      expect(readActiveTemplateAttribution()).toBeNull();
+
+      const blankSubmit = document.querySelector<HTMLButtonElement>('[data-testid="game-auth-submit"]')!;
+      expect(blankSubmit).not.toBeNull();
+      await act(async () => {
+        blankSubmit.click();
+      });
+      await flushUi(12);
+
+      const blankLoginCall = fetchMock.mock.calls.find(
+        ([url, init]) => String(url).endsWith('/settings/account/login') && (init?.method ?? 'GET').toUpperCase() === 'POST',
+      );
+      expect(blankLoginCall).toBeTruthy();
+      const blankLoginBody = JSON.parse(String(blankLoginCall![1]?.body)) as Record<string, unknown>;
+      expect(blankLoginBody).toMatchObject({ hookId: 'studio_generate', studioId: 'game' });
+      expect(blankLoginBody.gameId).toBeUndefined();
+      expect(readActiveTemplateAttribution()).toBeNull();
+
+      // Post-sign-in Free gate URL stays 4-segment with no tpl_<blankGameId> contamination.
+      const blankFreeGate = document.querySelector('[data-testid="game-detail-free-gate"]');
+      expect(blankFreeGate).not.toBeNull();
+      const blankFreePricingUrl = new URL(blankFreeGate!.querySelector<HTMLAnchorElement>('a[href*="pricing"]')!.href);
+      expect(blankFreePricingUrl.searchParams.get('od_placement_id')).toBe('gui__studio__game__all');
+      expect(blankFreePricingUrl.searchParams.has('game_id')).toBe(false);
+
+      // 2. Remixed `source: 'mine'` game (with remixOf): preserves `remixOf` template ID on sign-in and post-sign-in upgrade URLs.
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      fetchMock.mockClear();
+      currentAccount = { state: 'signed-out', consoleUrl: 'https://open-design.ai' };
+      await act(async () => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <WorkspaceChromeContext.Provider value={chrome}>
+              <GameStudio onExplore={vi.fn()} onOpenMcp={vi.fn()} initialGameId={remixedMine.id} />
+            </WorkspaceChromeContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      await flushUi();
+
+      const remixSignInGate = document.querySelector('[data-testid="game-detail-signin-gate"]');
+      expect(remixSignInGate).not.toBeNull();
+      await act(async () => {
+        remixSignInGate!.querySelector<HTMLButtonElement>('button')!.click();
+      });
+      await flushUi();
+      expect(readActiveTemplateAttribution()).toEqual({ gameId: templateGame.id });
+
+      const remixSubmit = document.querySelector<HTMLButtonElement>('[data-testid="game-auth-submit"]')!;
+      expect(remixSubmit).not.toBeNull();
+      await act(async () => {
+        remixSubmit.click();
+      });
+      await flushUi(12);
+
+      const remixLoginCall = fetchMock.mock.calls.find(
+        ([url, init]) => String(url).endsWith('/settings/account/login') && (init?.method ?? 'GET').toUpperCase() === 'POST',
+      );
+      expect(remixLoginCall).toBeTruthy();
+      expect(JSON.parse(String(remixLoginCall![1]?.body))).toMatchObject({
+        hookId: 'studio_generate',
+        studioId: 'game',
+        gameId: templateGame.id,
+      });
+
+      const remixFreeGate = document.querySelector('[data-testid="game-detail-free-gate"]');
+      expect(remixFreeGate).not.toBeNull();
+      const remixFreePricingUrl = new URL(remixFreeGate!.querySelector<HTMLAnchorElement>('a[href*="pricing"]')!.href);
+      expect(remixFreePricingUrl.searchParams.get('od_placement_id')).toBe(`gui__studio__game__all__tpl_${templateGame.id}`);
+      expect(remixFreePricingUrl.searchParams.get('game_id')).toBe(templateGame.id);
+    } finally {
+      clearActiveTemplateAttribution();
+    }
   });
 });

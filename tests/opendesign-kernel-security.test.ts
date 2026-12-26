@@ -58,12 +58,13 @@ async function createHttpHarness(
     await rm(dir, { recursive: true, force: true });
   });
 
-  const postMcp = async (body: unknown, token?: string, sessionId?: string) => {
+  const { token: writeToken } = await gateway.tokenStore.create('Kernel test client', 'write', `${origin}${MCP_HTTP_PATH}`);
+  const postMcp = async (body: unknown, token = writeToken, sessionId?: string) => {
     const res = await fetch(`${origin}${MCP_HTTP_PATH}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        Authorization: `Bearer ${token}`,
         ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
       },
       body: JSON.stringify(body),
@@ -423,6 +424,8 @@ test('Full HTTP scope="read" per-action authorization matrix blocks every write/
     ['opendesign_job_read', { action: 'list' }],
     ['opendesign_job_read', { action: 'status', jobId: 'job-1' }],
     ['opendesign_studio_action', { projectId: 'demo-1', studio: 'design', action: 'comments', params: { subAction: 'list' } }],
+    ['opendesign_studio_action', { projectId: 'demo-1', studio: 'game', action: 'customize' }],
+    ['opendesign_studio_action', { projectId: 'demo-1', studio: 'game', action: 'customize', subAction: 'get' }],
     ['opendesign_publish', { target: 'wechat_minigame', action: 'status', studio: 'game', projectId: 'demo-1' }],
     ['opendesign_publish', { target: 'cloud_web', action: 'deploy_status', studio: 'design', projectId: 'demo-1' }],
   ];
@@ -448,6 +451,11 @@ test('Full HTTP scope="read" per-action authorization matrix blocks every write/
     ['opendesign_job_write', { action: 'retry_save', jobId: 'job-1', requestId: 'r3' }],
     ['opendesign_job_write', { action: 'resume', jobId: 'job-1', requestId: 'r4' }],
     ['opendesign_studio_action', { projectId: 'demo-1', studio: 'game', action: 'capture_cover' }],
+    ['opendesign_studio_action', { projectId: 'demo-1', studio: 'game', action: 'customize', customization: { themeId: 'neon' } }],
+    ['opendesign_studio_action', { projectId: 'demo-1', studio: 'game', action: 'customize', subAction: 'save', customization: { themeId: 'neon' } }],
+    ['opendesign_studio_action', { projectId: 'demo-1', studio: 'game', action: 'customize', shelfRevision: 'rev-1' }],
+    ['opendesign_studio_action', { projectId: 'demo-1', studio: 'game', action: 'customize', subAction: 'get', params: { action: 'save' } }],
+    ['opendesign_studio_action', { projectId: 'demo-1', studio: 'game', action: 'import_game_prop', catalogId: 'opengame-kits:vehicles/drift_coupe' }],
     ['opendesign_studio_action', { projectId: 'demo-1', studio: 'design', action: 'comments', params: { subAction: 'create', text: 'hi' } }],
     ['opendesign_studio_action', { projectId: 'demo-1', studio: 'design', action: 'open_in', params: { action: 'trash' } }],
     ['opendesign_studio_action', { projectId: 'demo-1', studio: 'design', action: 'comments', params: { subAction: 'list', action: 'delete' } }],

@@ -526,8 +526,8 @@ test('P1-D: SuperAgentConversations emits super_agent_approval_result and super_
 
 test('P2-E: Codex LLM trace sampling is deterministic per device and always retains failed/error turns', () => {
   assert.equal(resolveCodexTraceSampleRate({ environment: {} }), 1);
-  assert.equal(resolveCodexTraceSampleRate({ environment: { OPENMOTION_LLM_TRACE_SAMPLE_RATE: '0.2' } }), 0.2);
-  assert.equal(resolveCodexTraceSampleRate({ environment: { OPENMOTION_LLM_TRACE_SAMPLE_RATE: 'invalid' } }), 1);
+  assert.equal(resolveCodexTraceSampleRate({ environment: { APP_LLM_TRACE_SAMPLE_RATE: '0.2' } }), 0.2);
+  assert.equal(resolveCodexTraceSampleRate({ environment: { APP_LLM_TRACE_SAMPLE_RATE: 'invalid' } }), 1);
   assert.equal(resolveCodexTraceSampleRate({ sampleRate: -0.5 }), 0);
   assert.equal(resolveCodexTraceSampleRate({ sampleRate: 2.5 }), 1);
 
@@ -630,7 +630,7 @@ test('Media tracking completeness: conservation funnel, failure_phase, http_stat
     pollMs: 5,
     fetcher: async (url, init = {}) => {
       const target = String(url);
-      if (target.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+      if (target.endsWith('/api/v1/media/models?include_audio=true')) {
         return Response.json({ models: [{ model: 'gpt-image-2', kind: 'image' }] });
       }
       if (target.endsWith('/images/generations') && init.method === 'POST') {
@@ -874,7 +874,7 @@ test('Media tracking review regressions: storage PUT 403, Cloud entitlement 403,
     pollMs: 10,
     fetcher: async (url, init = {}) => {
       const target = String(url);
-      if (target.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+      if (target.endsWith('/api/v1/media/models?include_audio=true')) {
         return Response.json({
           models: [
             { model: 'gpt-image-2', kind: 'image', capabilities: { edits: true, max_input_images: 4 } },
@@ -2146,7 +2146,7 @@ test('Multimodal failure attribution blind spots: AMR upstream codes, CONTENT_BL
       if (target.includes('speech-compat.example.com/v1/audio/speech')) {
         return new Response(JSON.stringify({ error: { code: 'content_policy_violation' } }), { status: 400, headers: { 'Content-Type': 'application/json' } });
       }
-      if (target.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+      if (target.endsWith('/api/v1/media/models?include_audio=true')) {
         return Response.json({ models: [{ model: 'gpt-image-2', kind: 'image', capabilities: { edits: true } }] });
       }
       if (target.endsWith('/images/generations')) {
@@ -2278,7 +2278,7 @@ test('Multimodal failure attribution blind spots: AMR upstream codes, CONTENT_BL
     pollMs: 5,
     fetcher: async (url, init = {}) => {
       const target = String(url);
-      if (target.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+      if (target.endsWith('/api/v1/media/models?include_audio=true')) {
         return Response.json({
           models: [
             { model: 'seedance-2.0', kind: 'video', capabilities: {} },
@@ -2388,7 +2388,7 @@ test('Multimodal failure attribution blind spots: AMR upstream codes, CONTENT_BL
     pollMs: 5,
     fetcher: async (url, init = {}) => {
       const target = String(url);
-      if (target.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+      if (target.endsWith('/api/v1/media/models?include_audio=true')) {
         return Response.json({ models: [{ model: 'seedream-5.5', kind: 'image', capabilities: {} }] });
       }
       if (target.endsWith('/images/generations') && init.method === 'POST') {

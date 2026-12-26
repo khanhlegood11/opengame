@@ -3,7 +3,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n/I18n';
-import { claimAgentEdit, getRemixState, remixTemplateFor, resetGameSkinsForTest, startAgentEdit } from '../motion/game/gameSkins';
+import { claimAgentEdit, getRemixState, resetGameSkinsForTest, startAgentEdit } from '../motion/game/gameSkins';
+import { remixTemplateFor } from '../motion/game/gameSkinTemplates';
 
 vi.mock('../motion/game/gameTracking', () => ({ reportGameRemixClick: vi.fn(), reportGameRemixShown: vi.fn(), reportGameRemixResult: vi.fn() }));
 // The drawing service: what stands in the way, and what one drawing returns.
@@ -66,10 +67,11 @@ const click = (el: Element | null) => act(() => { el!.dispatchEvent(new MouseEve
 
 describe('GameRemixPanel', () => {
   beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ available: false })));
     sessionStorage.clear(); localStorage.clear(); resetGameSkinsForTest();
     container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
   });
-  afterEach(() => { act(() => root.unmount()); container.remove(); });
+  afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
   it('switches the look on one click and keeps a single make-it-mine button', () => {
     const onChangeSelection = vi.fn();
@@ -370,6 +372,44 @@ describe('GameRemixPanel', () => {
     expect(getRemixState().agentEdits['copy-1']).toMatchObject({ kind: 'gameplay' });
   });
 
+  it('hands AI drawing on a copy to the conversation Agent when the Agent draws', async () => {
+    draw.prompts = [];
+    const onSendPrompt = vi.fn();
+    show({ mode: 'copy', gameId: 'copy-1', onSendPrompt, drawWithAgent: true });
+    await act(async () => { q('remix-theme-ai')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); await Promise.resolve(); });
+    expect(q('remix-theme-cost')!.textContent).toContain("The Agent draws 3 pictures (scene, sky, hero) in this game's conversation");
+    click(all('remix-theme-example')[0]);
+    await act(async () => { q('remix-theme-generate')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); await Promise.resolve(); });
+    expect(onSendPrompt).toHaveBeenCalledWith('Draw a new theme for this game with AI: Cyberpunk night market');
+    expect(getRemixState().agentEdits['copy-1']).toMatchObject({ kind: 'draw', prompt: 'Draw a new theme for this game with AI: Cyberpunk night market' });
+    expect(q('remix-theme-ai-panel')).toBeNull();
+
+    await askForHero();
+    expect(draw.prompts).toEqual([]);
+    expect(onSendPrompt).toHaveBeenLastCalledWith(expect.stringMatching(/^Draw a new hero for this game with AI: /));
+  });
+
+  it('keeps a trial as the player\'s copy before asking its Agent to draw', async () => {
+    const onMakeMine = vi.fn();
+    show({ onMakeMine, drawWithAgent: true });
+    await askForHero();
+    expect(onMakeMine).toHaveBeenCalledWith(expect.stringMatching(/^Draw a new hero for this game with AI: /));
+    expect(getRemixState().agentEdits['gold-miner']).toBeUndefined();
+    click(q('remix-make-mine'));
+    expect(onMakeMine).toHaveBeenLastCalledWith();
+  });
+
+  it('draws in the browser when the Agent does not draw (local)', async () => {
+    draw.setup.account = undefined;
+    draw.prompts = [];
+    const onSendPrompt = vi.fn();
+    show({ mode: 'copy', gameId: 'copy-1', onSendPrompt });
+    await askForHero();
+    await flush();
+    expect(draw.prompts).toHaveLength(1);
+    expect(onSendPrompt).not.toHaveBeenCalled();
+  });
+
   it('tells progress and the result inside the conversation, with ready-made next requests', () => {
     startAgentEdit('copy-1', { prompt: 'Add a boss', kind: 'gameplay' });
     const onSend = vi.fn();
@@ -459,28 +499,126 @@ describe('GameRemixPanel', () => {
     expect(all('remix-suggestion')).toHaveLength(3);
   });
 
-  it('folds the look strip on a tile into a small entry, opens it on click and remembers the choice', () => {
-    localStorage.removeItem('og.remix-flow.strip.v1');
-    const onPick = vi.fn();
-    const strip = () => act(() => root.render(<I18nProvider initialLocale="en"><GameSkinStrip template={goldMiner} onPick={onPick} /></I18nProvider>));
-    strip();
+  it('renders a direct icon-free "1-click reskin" pill matching Remix styling and opens detail on click', () => {
+    const onOpen = vi.fn();
+    act(() => root.render(<I18nProvider initialLocale="en"><GameSkinStrip template={goldMiner} onOpen={onOpen} /></I18nProvider>));
+    const btn = q('remix-strip-open')!;
+    expect(btn).not.toBeNull();
+    expect(btn.textContent?.trim()).toBe('1-click reskin');
+    expect(btn.classList.contains('om-sa-game-tile-remix')).toBe(true);
+    expect(btn.querySelector('svg')).toBeNull();
     expect(container.querySelectorAll('.om-remix-strip img')).toHaveLength(0);
-    click(q('remix-strip-open'));
-    expect(container.querySelectorAll('.om-remix-strip img')).toHaveLength(4);
-    expect(localStorage.getItem('og.remix-flow.strip.v1')).toBe('open');
-    click(container.querySelector('.om-remix-strip-item[data-skin="candy"]'));
-    expect(onPick).toHaveBeenCalledWith('candy');
-    click(q('remix-strip-close'));
+    click(btn);
+    expect(onOpen).toHaveBeenCalledTimes(1);
     expect(container.querySelectorAll('.om-remix-strip img')).toHaveLength(0);
-    expect(localStorage.getItem('og.remix-flow.strip.v1')).toBe('closed');
-    localStorage.setItem('og.remix-flow.strip.v1', 'open');
-    act(() => root.unmount()); root = createRoot(container);
-    strip();
-    expect(container.querySelectorAll('.om-remix-strip img')).toHaveLength(4);
+    expect(q('remix-strip-close')).toBeNull();
   });
 
   it('shows no strip for a single look', () => {
-    act(() => root.render(<I18nProvider initialLocale="en"><GameSkinStrip template={{ ...goldMiner, skins: goldMiner.skins.slice(0, 1) }} onPick={() => {}} /></I18nProvider>));
+    act(() => root.render(<I18nProvider initialLocale="en"><GameSkinStrip template={{ ...goldMiner, skins: goldMiner.skins.slice(0, 1) }} onOpen={() => {}} /></I18nProvider>));
     expect(container.querySelector('.om-remix-strip')).toBeNull();
+  });
+});
+
+
+describe('GameRemixPanel replay guard', () => {
+  const template = remixTemplateFor('gate-legion')!;
+  const safeDefaults = { speed: 1, army: 12, foe: 1 };
+  const chill = { speed: .8, army: 20, foe: .75 };
+  const hardcore = { speed: 1.5, army: 8, foe: 1.1 };
+  const preset = (label: string, parameters: typeof safeDefaults) => ({ label, labelZh: label, description: label, descriptionZh: label, parameters });
+  const metadata = {
+    available: true, mechanicId: 'gate-legion', coreLoop: 'Pick a gate and carry survivors forward.',
+    safeDefaults, presets: {
+      chill: preset('Chill', chill), standard: preset('Standard', safeDefaults), hardcore: preset('Hardcore', hardcore),
+    },
+  };
+  const response = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (!init?.method) return Response.json(metadata);
+    const { params, simulateBroken } = JSON.parse(String(init.body));
+    const ok = params.army >= 8 && !simulateBroken;
+    return Response.json({
+      ...metadata, ok, total: 1, passed: Number(ok), failed: Number(!ok),
+      checks: [{
+        id: simulateBroken ? 'simulated-regression' : 'solvable-route',
+        label: simulateBroken ? 'Simulated settlement regression' : 'A route can beat the camp',
+        detail: simulateBroken ? 'The simulated rule edit broke settlement.' : 'The enemy camp is too strong.',
+        expected: '> 443', actual: ok ? '616' : '488', pass: ok,
+      }],
+    });
+  });
+
+  beforeEach(() => {
+    response.mockClear();
+    vi.stubGlobal('fetch', response);
+    sessionStorage.clear(); localStorage.clear(); resetGameSkinsForTest();
+    container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
+  });
+  afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
+
+  const trial = { gameId: 'gate-legion', template };
+  const runVerification = () => act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 225));
+  });
+  const load = async (props: Partial<Props> = {}) => {
+    await act(async () => { show({ ...trial, ...props }); });
+    await runVerification();
+  };
+  const button = (name: string) => [...container.querySelectorAll('button')].find(item => item.textContent === name) ?? null;
+
+  it('highlights matching difficulty presets and verifies preset changes live', async () => {
+    const onChangeSelection = vi.fn();
+    await load({ onChangeSelection });
+    expect(q('remix-params')?.textContent).toContain(metadata.coreLoop);
+    expect(button('Standard')?.getAttribute('aria-pressed')).toBe('true');
+    expect(q('remix-replay-guard')?.textContent).toContain('Gameplay checks passed · 1/1');
+    expect(q('remix-replay-guard')?.querySelector('details')?.textContent).toContain('Expected > 443 · Got 616');
+    click(button('Chill'));
+    expect(onChangeSelection).toHaveBeenCalledWith({ skinId: 'original', params: chill });
+    show({ ...trial, selection: { skinId: 'original', params: chill }, onChangeSelection });
+    await runVerification();
+    expect(button('Chill')?.getAttribute('aria-pressed')).toBe('true');
+    expect(JSON.parse(String(response.mock.lastCall?.[1]?.body)).params).toEqual(chill);
+  });
+
+  it.each(['trial', 'copy'] as const)('blocks the %s CTA on a red report and restores safe settings', async mode => {
+    const onChangeSelection = vi.fn();
+    const gameId = mode === 'copy' ? 'workspace-copy' : 'gate-legion';
+    const cta = (mode === 'copy' ? 'remix-share' : 'remix-make-mine');
+    const props = { mode, gameId, onChangeSelection, selection: { skinId: 'original', params: { army: 4, foe: 1.5 } } };
+    await load(props);
+    expect(response.mock.calls[0]?.[0]).toBe(`/motion-api/games/${gameId}/mechanic`);
+    expect(q('remix-replay-guard')?.querySelector('[role="alert"]')?.textContent).toContain('The enemy camp is too strong.');
+    expect((q(cta) as HTMLButtonElement).disabled).toBe(true);
+    expect(q(cta)?.previousElementSibling?.textContent).toContain('Restore safe defaults before continuing.');
+    click(button('Restore safe defaults'));
+    expect(onChangeSelection).toHaveBeenCalledWith({ skinId: 'original', params: safeDefaults });
+    show({ ...trial, ...props, selection: onChangeSelection.mock.lastCall?.[0] });
+    expect((q(cta) as HTMLButtonElement).disabled).toBe(true);
+    await runVerification();
+    expect((q(cta) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('restoring safe defaults clears the simulated regression', async () => {
+    const onChangeSelection = vi.fn();
+    await load({ onChangeSelection });
+    click(button('Simulate broken rule'));
+    await runVerification();
+    expect(q('remix-replay-guard')?.textContent).toContain('The simulated rule edit broke settlement.');
+    expect((q('remix-make-mine') as HTMLButtonElement).disabled).toBe(true);
+    click(button('Restore safe defaults'));
+    await runVerification();
+    expect(JSON.parse(String(response.mock.lastCall?.[1]?.body)).simulateBroken).toBe(false);
+    expect((q('remix-make-mine') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('keeps the legacy panel free of presets and guard UI', async () => {
+    response.mockImplementationOnce(async () => Response.json({ available: false }));
+    await act(async () => { show({}); });
+    await runVerification();
+    expect(q('remix-replay-guard')).toBeNull();
+    expect(container.querySelector('[aria-label="Difficulty presets"]')).toBeNull();
+    expect((q('remix-make-mine') as HTMLButtonElement).disabled).toBe(false);
+    expect(response).toHaveBeenCalledTimes(1);
   });
 });

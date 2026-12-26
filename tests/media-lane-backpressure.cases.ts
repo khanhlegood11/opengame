@@ -63,11 +63,31 @@ const wavSample = (() => {
   return buf;
 })();
 
-async function seedSignedInGatewayAccount(gateway: ModelGateway, fetcher: Fetcher, syncModels = true) {
+async function seedSignedInGatewayAccount(
+  gateway: ModelGateway,
+  fetcher: Fetcher,
+  syncModels = true,
+  options: { plan?: string; concurrencyLimit?: number } = {},
+) {
+  const plan = options.plan ?? 'pro';
+  const wrappedFetcher: Fetcher = (async (input, init = {}) => {
+    const url = String(input);
+    if (url.endsWith('/api/v1/billing/summary')) {
+      return Response.json({
+        membershipTier: plan === 'free' ? null : plan,
+        totalAvailableCreditsUsd: '10.00',
+        ...(options.concurrencyLimit !== undefined ? { concurrencyLimit: options.concurrencyLimit } : {}),
+      });
+    }
+    if (url.endsWith('/api/v1/workspaces')) {
+      return Response.json({ items: [] });
+    }
+    return fetcher(input, init);
+  }) as Fetcher;
   const account = new OpenDesignAccount(gateway.store.directory, {
     pollMs: 1,
-    fetcher,
-    download: fetcher,
+    fetcher: wrappedFetcher,
+    download: wrappedFetcher,
     run: async args => {
       if (args[0] === 'model') return JSON.stringify({ source: 'remote', data: [{ id: 'gpt-text', enabled: true }] });
       throw new Error(`unexpected vela CLI call: ${args.join(' ')}`);
@@ -80,12 +100,13 @@ async function seedSignedInGatewayAccount(gateway: ModelGateway, fetcher: Fetche
     apiUrl: productionApi,
     controlKey: 'prod-control-key',
     controlKeyId: 'ck-lane',
+    confirmedPlan: plan,
   }), { mode: 0o600 });
   await writeFile(path.join(account.home, 'config.json'), JSON.stringify({
     profiles: {
       prod: {
         apiUrl: productionApi,
-        user: { id: 'user-lane', plan: 'pro' },
+        user: { id: 'user-lane', plan },
         controlKey: 'prod-control-key',
         controlKeyId: 'ck-lane',
         runtimeKey: 'rt-lane',
@@ -93,6 +114,7 @@ async function seedSignedInGatewayAccount(gateway: ModelGateway, fetcher: Fetche
     },
   }), { mode: 0o600 });
   gateway.account = account;
+  await account.summary(true);
   if (syncModels) await account.models(true);
   return account;
 }
@@ -363,6 +385,8 @@ test('per-lane backpressure throttles overloaded image lane while audio runs fre
     assert.notEqual(busySubmits[1].idempotencyKey, busyJob.id);
     assert.equal(busySubmits[1].jobId, busyJob.id);
 
+    // A completed job is visible on disk before its worker queues the final tracking event.
+    await Promise.all([...gateway.active.values()].map(task => task.done));
     // Telemetry must emit exactly ONE final completed result per job (no premature failure events)
     // and record the auto-requeue recovery count on reconnected_count.
     while (tracking.pending() > 0) await tracking.flush();
@@ -547,35 +571,35 @@ test('non-busy, unknown-outcome, non-retryable, and BYOK 429 errors never auto-r
   }
 }));
 
+async function installCodexProbeFixture(file: string, timeout?: 'login' | 'features') {
+  // A real process must time out, but the fast probe should not pay Node startup costs under CI load.
+  const login = timeout === 'login' ? 'exec sleep 10' : 'echo "Not logged in" >&2; exit 1';
+  const features = timeout === 'features' ? 'exec sleep 10' : 'echo "image_generation stable true"';
+  await writeFile(file, `#!/bin/sh
+case "$*" in
+  "login status") ${login} ;;
+  "features list") ${features} ;;
+  "exec --help") echo "--ephemeral" ;;
+esac
+`);
+  await chmod(file, 0o755);
+  process.env.CODEX_BIN = file;
+  clearLocalAgentResolveCache();
+}
+
 test('local Codex probe timeout preserves last-known availability without 30s negative-cache poisoning, while real logout fails immediately', () => fixture(async store => {
   // 1. detectAgents sets probeTimedOut=true on slow CLI timeout, and omits it on clean logout exit.
   if (process.platform !== 'win32') {
     const previousBin = process.env.CODEX_BIN;
     const fakeCodex = path.join(store.directory, 'fake-codex-probe');
-    const writeCodex = async (body: string) => {
-      await writeFile(fakeCodex, `#!${process.execPath}\n${body}\n`);
-      await chmod(fakeCodex, 0o755);
-      process.env.CODEX_BIN = fakeCodex;
-      clearLocalAgentResolveCache();
-    };
     try {
-      await writeCodex(`
-        const cmd = process.argv.slice(2).join(' ');
-        if (cmd === 'login status') { setTimeout(() => {}, 5000); }
-        else if (cmd === 'features list') { console.log('image_generation stable true'); }
-        else if (cmd === 'exec --help') { console.log('--ephemeral'); }
-      `);
+      await installCodexProbeFixture(fakeCodex, 'login');
       const timedOutAgents = await detectAgents({ probeTimeoutMs: 120 });
       const timedOutCodex = timedOutAgents.find(a => a.id === 'codex')!;
       assert.equal(timedOutCodex.available, false);
       assert.equal(timedOutCodex.probeTimedOut, true);
 
-      await writeCodex(`
-        const cmd = process.argv.slice(2).join(' ');
-        if (cmd === 'login status') { console.error('Not logged in'); process.exit(1); }
-        else if (cmd === 'features list') { console.log('image_generation stable true'); }
-        else if (cmd === 'exec --help') { console.log('--ephemeral'); }
-      `);
+      await installCodexProbeFixture(fakeCodex);
       const loggedOutAgents = await detectAgents({ probeTimeoutMs: 1000 });
       const loggedOutCodex = loggedOutAgents.find(a => a.id === 'codex')!;
       assert.equal(loggedOutCodex.available, false);
@@ -887,10 +911,7 @@ test('review regressions: resume never resubmits paid tasks, custom Cloud origin
   if (process.platform !== 'win32') {
     const previousBin = process.env.CODEX_BIN;
     const fakeCodex = path.join(store.directory, 'fake-codex-mixed');
-    await writeFile(fakeCodex, `#!${process.execPath}\nconst cmd = process.argv.slice(2).join(' ');\nif (cmd === 'login status') { console.error('Not logged in'); process.exit(1); }\nelse if (cmd === 'features list') { setTimeout(() => {}, 5000); }\nelse if (cmd === 'exec --help') { console.log('--ephemeral'); }\n`);
-    await chmod(fakeCodex, 0o755);
-    process.env.CODEX_BIN = fakeCodex;
-    clearLocalAgentResolveCache();
+    await installCodexProbeFixture(fakeCodex, 'features');
     try {
       const mixed = (await detectAgents({ probeTimeoutMs: 500 })).find(a => a.id === 'codex')!;
       assert.equal(mixed.available, false);
@@ -1617,7 +1638,7 @@ test('queued_busy exposes MCP queue guidance fields and attributes cancellation 
   }
 }));
 
-test('bounded busy-queue invariants: batch tail jobs keep retry budget under lane throttling, single-job 180s deadline is strict, Retry-After 60s keeps jitter and >60s stops requeue, lane cooldown updates MCP guidance, and 8-requeue default + attempt attribution hold', () => fixture(async store => {
+test('bounded busy-queue invariants: batch tail jobs keep retry budget under lane throttling, single-job 180s deadline is strict, Retry-After 60s keeps jitter and >60s stops requeue, lane cooldown updates MCP guidance, and 8-requeue default + attempt attribution hold', t => fixture(async store => {
   // 1. Retry-After=60s retains full 0..+25% jitter band [60s, 75s] instead of collapsing to 60s.
   let fakeNow = 1_700_000_000_000;
   const gwLow = new ModelGateway(store, { jitterRandom: () => 0, now: () => fakeNow });
@@ -1745,6 +1766,8 @@ test('bounded busy-queue invariants: batch tail jobs keep retry budget under lan
 
   // 5. Batch tail job waiting behind a throttled lane (1-concurrent) retains its own retry budget instead of starving.
   const attemptsByPrompt = new Map<string, number>();
+  const batchBudgetMs = 180;
+  let batchNow = 1_700_250_000_000;
   let batchSeq = 0;
   const batchFetcher: Fetcher = (async (input, init = {}) => {
     const url = String(input);
@@ -1754,50 +1777,47 @@ test('bounded busy-queue invariants: batch tail jobs keep retry budget under lan
       const body = JSON.parse(String(init.body ?? '{}')) as { prompt: string };
       const n = (attemptsByPrompt.get(body.prompt) ?? 0) + 1;
       attemptsByPrompt.set(body.prompt, n);
-      if (n === 1) return Response.json({ error: 'server_busy' }, { status: 429 });
-      if (body.prompt === 'batch-3' && n === 2) return Response.json({ error: 'server_busy' }, { status: 429 });
-      await delay(100);
+      batchNow += 5;
+      if (n === 1 || (body.prompt === 'batch-3' && n === 2)) return Response.json({ error: 'server_busy' }, { status: 429 });
       return Response.json({ task_id: `batch_task_${++batchSeq}`, status: 'queued' }, { status: 202 });
     }
     if (url.includes('/images/tasks/')) {
       return Response.json({
-        task_id: url.split('/').pop(),
-        model: 'seedream-5.0-flash',
-        status: 'succeeded',
+        task_id: url.split('/').pop(), model: 'seedream-5.0-flash', status: 'succeeded',
         assets: [{ asset_id: 'a_batch', status: 'ready', mime_type: 'image/png', size_bytes: png1x1.length, url: 'https://cdn.example/batch.png' }],
       });
     }
-    if (url.endsWith('/batch.png')) {
-      return new Response(png1x1, { status: 200, headers: { 'content-type': 'image/png', 'content-length': String(png1x1.length) } });
-    }
+    if (url.endsWith('/batch.png')) return new Response(png1x1, { headers: { 'content-type': 'image/png', 'content-length': String(png1x1.length) } });
     throw new Error(`unexpected fetch: ${method} ${url}`);
   }) as Fetcher;
   const gwBatch = new ModelGateway(store, {
-    detect: async () => [],
-    pollMs: 1,
-    maxConcurrentJobs: 4,
-    rateLimitBackoffMs: 15,
-    maxBusyRequeues: 8,
-    maxBusyRequeueWindowMs: 180,
-    jitterRandom: () => 0.5,
-    fetcher: batchFetcher,
+    detect: async () => [], fetcher: batchFetcher, pollMs: 1, maxConcurrentJobs: 4,
+    rateLimitBackoffMs: 15, maxBusyRequeues: 8, maxBusyRequeueWindowMs: batchBudgetMs,
+    now: () => batchNow, jitterRandom: () => 0.5,
   });
   try {
     await seedSignedInGatewayAccount(gwBatch, batchFetcher);
+    // Manual ticks own scheduling. A real retry timer could race the next tick.
+    t.mock.method(gwBatch as any, 'scheduleRetryTick', () => {});
     const jobs = [];
     for (let i = 0; i < 4; i++) {
+      batchNow += 1;
       jobs.push(await gwBatch.submit({ modality: 'image', model: 'account:seedream-5.0-flash', prompt: `batch-${i}`, library: {} }));
     }
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
+    // Advance past the lane cooldown only after every active request has settled.
+    for (let step = 0; step < jobs.length * 3; step++) {
       await gwBatch.tick();
+      await Promise.all([...gwBatch.active.values()].map(task => task.done));
       const cur = await Promise.all(jobs.map(j => gwBatch.getJob(j.id)));
       if (cur.every(j => j.state === 'completed' || j.state === 'failed')) break;
-      await delay(15);
+      batchNow = Math.max(batchNow, ...cur.map(j => gwBatch.effectiveNextAttemptAt(j) ?? batchNow));
+      if (step === 0) batchNow += 200; // Local queue wait exceeds the budget without charging concurrent requests.
     }
     const finalJobs = await Promise.all(jobs.map(j => gwBatch.getJob(j.id)));
     for (const j of finalJobs) {
-      assert.equal(j.state, 'completed', `batch job ${j.prompt} should complete instead of starving in local queue`);
+      const remainingMs = batchBudgetMs - (j.busyRequeueBudgetMs ?? 0);
+      assert.equal(j.state, 'completed', `batch job ${j.prompt} should complete instead of starving in local queue: `
+        + JSON.stringify({ phase: j.phase, code: j.errorCode, error: j.error, remainingMs, attempts: attemptsByPrompt.get(j.prompt) }));
     }
     assert.equal(attemptsByPrompt.get('batch-3'), 3);
     assert.equal(finalJobs[3].busyRequeueCount, 2);
@@ -1920,5 +1940,171 @@ test('bounded busy-queue invariants: batch tail jobs keep retry budget under lan
     assert.equal(rcEv?.properties.reconnected_count, undefined, 'retry_save cancel must not inherit initial attempt busyRequeueCount');
   } finally {
     await gwTel.close();
+  }
+}));
+
+test('free OpenDesign account caps total concurrent account jobs at 3 across modalities and honors dynamic server concurrencyLimit', () => fixture(async store => {
+  // 1. Free tier (membershipTier: null -> 'free') must cap total concurrent account jobs at 3
+  //    even across mixed image + audio lanes, preventing 4th-slot collisions with AMR's free concurrency_limit = 3.
+  const freeResolvers: (() => void)[] = [];
+  let freeInFlight = 0;
+  let freePeak = 0;
+  let holdFreeWave = true;
+  let freeSeq = 0;
+  const freeFetcher: Fetcher = (async (input, init = {}) => {
+    const url = String(input);
+    const method = (init.method ?? 'GET').toUpperCase();
+    if (url.includes('/api/v1/media/models')) return accountCatalogResponse();
+    if (method === 'POST' && (url.endsWith('/images/generations') || url.endsWith('/audio/sound-effects'))) {
+      freeInFlight++;
+      freePeak = Math.max(freePeak, freeInFlight);
+      const id = `free_${++freeSeq}`;
+      const finish = () => {
+        freeInFlight--;
+        return Response.json({ task_id: id, status: 'queued' }, { status: 202 });
+      };
+      if (!holdFreeWave) return finish();
+      return abortableResponse(init.signal, freeResolvers, finish);
+    }
+    if (url.includes('/images/tasks/')) {
+      const id = url.split('/').pop()!;
+      return Response.json({
+        task_id: id,
+        model: 'seedream-5.0-flash',
+        status: 'succeeded',
+        assets: [{ asset_id: `a_${id}`, status: 'ready', mime_type: 'image/png', size_bytes: png1x1.length, url: 'https://cdn.example/out.png' }],
+      });
+    }
+    if (url.includes('/audio/tasks/')) {
+      const id = url.split('/').pop()!;
+      return Response.json({
+        task_id: id,
+        model: 'elevenlabs-sound-v3',
+        status: 'succeeded',
+        assets: [{ asset_id: `a_${id}`, status: 'ready', mime_type: 'audio/wav', size_bytes: wavSample.length, url: 'https://cdn.example/out.wav' }],
+      });
+    }
+    if (url.endsWith('/out.png')) return new Response(png1x1, { status: 200, headers: { 'content-type': 'image/png', 'content-length': String(png1x1.length) } });
+    if (url.endsWith('/out.wav')) return new Response(wavSample, { status: 200, headers: { 'content-type': 'audio/wav', 'content-length': String(wavSample.length) } });
+    throw new Error(`unexpected fetch: ${method} ${url}`);
+  }) as Fetcher;
+
+  const gwFree = new ModelGateway(store, { detect: async () => [], pollMs: 1, fetcher: freeFetcher });
+  try {
+    await seedSignedInGatewayAccount(gwFree, freeFetcher, true, { plan: 'free' });
+    const jobs = [];
+    for (let i = 0; i < 4; i++) {
+      jobs.push(await gwFree.submit({ modality: 'image', model: 'account:seedream-5.0-flash', prompt: `free-img-${i}`, library: {} }));
+    }
+    for (let i = 0; i < 2; i++) {
+      jobs.push(await gwFree.submit({ modality: 'audio', model: 'account:elevenlabs-sound-v3', prompt: `free-aud-${i}`, library: {} }));
+    }
+    await gwFree.tick();
+    const waitDeadline = Date.now() + 3000;
+    while (freeResolvers.length < 3 && Date.now() < waitDeadline) await delay(5);
+    await delay(40);
+    assert.equal(gwFree.active.size, 3, 'free account must cap active account jobs at 3 across modalities');
+    assert.equal(freePeak, 3, 'free account must never dispatch a 4th concurrent job');
+
+    holdFreeWave = false;
+    while (freeResolvers.length) freeResolvers.shift()!();
+    const drainDeadline = Date.now() + 8000;
+    while (Date.now() < drainDeadline) {
+      await gwFree.tick();
+      const states = await Promise.all(jobs.map(j => gwFree.getJob(j.id)));
+      if (states.every(s => s.state === 'completed' || s.state === 'failed')) break;
+      await delay(10);
+    }
+    const finalStates = await Promise.all(jobs.map(j => gwFree.getJob(j.id)));
+    assert.ok(finalStates.every(s => s.state === 'completed'), 'all 6 queued free-account jobs should complete cleanly');
+    assert.equal(freePeak, 3, 'peak concurrent free-account submissions must remain <= 3 through full drain');
+  } finally {
+    await gwFree.close();
+  }
+
+  // 2. Forward-compatible dynamic server concurrencyLimit from /api/v1/billing/summary overrides tier fallback.
+  const dynResolvers: (() => void)[] = [];
+  let dynPeak = 0;
+  let dynInFlight = 0;
+  let holdDyn = true;
+  let dynSeq = 0;
+  const dynFetcher: Fetcher = (async (input, init = {}) => {
+    const url = String(input);
+    const method = (init.method ?? 'GET').toUpperCase();
+    if (url.includes('/api/v1/media/models')) return accountCatalogResponse();
+    if (method === 'POST' && url.endsWith('/images/generations')) {
+      dynInFlight++;
+      dynPeak = Math.max(dynPeak, dynInFlight);
+      const id = `dyn_${++dynSeq}`;
+      const finish = () => {
+        dynInFlight--;
+        return Response.json({ task_id: id, status: 'queued' }, { status: 202 });
+      };
+      if (!holdDyn) return finish();
+      return abortableResponse(init.signal, dynResolvers, finish);
+    }
+    if (url.includes('/images/tasks/')) {
+      const id = url.split('/').pop()!;
+      return Response.json({
+        task_id: id,
+        model: 'seedream-5.0-flash',
+        status: 'succeeded',
+        assets: [{ asset_id: `a_${id}`, status: 'ready', mime_type: 'image/png', size_bytes: png1x1.length, url: 'https://cdn.example/out.png' }],
+      });
+    }
+    if (url.endsWith('/out.png')) return new Response(png1x1, { status: 200, headers: { 'content-type': 'image/png', 'content-length': String(png1x1.length) } });
+    throw new Error(`unexpected fetch: ${method} ${url}`);
+  }) as Fetcher;
+
+  const gwDyn = new ModelGateway(store, { detect: async () => [], pollMs: 1, fetcher: dynFetcher });
+  try {
+    await seedSignedInGatewayAccount(gwDyn, dynFetcher, true, { plan: 'pro', concurrencyLimit: 2 });
+    const jobs = [];
+    for (let i = 0; i < 4; i++) {
+      jobs.push(await gwDyn.submit({ modality: 'image', model: 'account:seedream-5.0-flash', prompt: `dyn-${i}`, library: {} }));
+    }
+    await gwDyn.tick();
+    const waitDeadline = Date.now() + 3000;
+    while (dynResolvers.length < 2 && Date.now() < waitDeadline) await delay(5);
+    await delay(40);
+    assert.equal(gwDyn.active.size, 2, 'server-reported concurrencyLimit=2 must cap active account jobs at 2 even on pro plan');
+    assert.equal(dynPeak, 2);
+    holdDyn = false;
+    while (dynResolvers.length) dynResolvers.shift()!();
+    const drainDeadline = Date.now() + 8000;
+    while (Date.now() < drainDeadline) {
+      await gwDyn.tick();
+      const states = await Promise.all(jobs.map(j => gwDyn.getJob(j.id)));
+      if (states.every(s => s.state === 'completed' || s.state === 'failed')) break;
+      await delay(10);
+    }
+    assert.ok((await Promise.all(jobs.map(j => gwDyn.getJob(j.id)))).every(s => s.state === 'completed'));
+  } finally {
+    await gwDyn.close();
+  }
+
+  // 3. Unrecognized/unknown tiers and stale queued paid jobs after a live downgrade to free both cap at 3.
+  const gwUnknown = new ModelGateway(store, { detect: async () => [], pollMs: 1, fetcher: freeFetcher });
+  try {
+    await seedSignedInGatewayAccount(gwUnknown, freeFetcher, true, { plan: 'mystery_tier' });
+    assert.equal(
+      (gwUnknown as unknown as { accountConcurrencyCap: (job?: { accountPlan?: string }) => number }).accountConcurrencyCap({ accountPlan: 'unknown' }),
+      3,
+      'unknown or unrecognized plan tiers must fall back to the conservative 3-slot cap',
+    );
+    await seedSignedInGatewayAccount(gwUnknown, freeFetcher, true, { plan: 'free' });
+    assert.equal(
+      (gwUnknown as unknown as { accountConcurrencyCap: (job?: { accountPlan?: string }) => number }).accountConcurrencyCap({ accountPlan: 'pro' }),
+      3,
+      'live free billing plan must override a stale queued job.accountPlan="pro" after downgrade',
+    );
+    await seedSignedInGatewayAccount(gwUnknown, freeFetcher, true, { plan: 'max' });
+    assert.equal(
+      (gwUnknown as unknown as { accountConcurrencyCap: (job?: { accountPlan?: string }) => number }).accountConcurrencyCap({ accountPlan: 'free' }),
+      4,
+      'confirmed paid tier (max) keeps the 4-slot cap',
+    );
+  } finally {
+    await gwUnknown.close();
   }
 }));

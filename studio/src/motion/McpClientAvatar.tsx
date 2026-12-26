@@ -1,9 +1,17 @@
-import { RemixIcon } from '../icons/RemixIcons';
+import { Avatar } from 'open-design-ui-studio/avatar';
+import { RiPlugLine } from 'open-design-ui-studio/icons';
 import type { mcpClients } from './mcpClients';
-import { ProviderAvatar } from './settingsPrimitives';
+import { ProviderAvatar } from './ModelArtwork';
 
-export function McpClientAvatar({ client }: { client: typeof mcpClients[number] }) {
-  return client.id === 'mcp'
-    ? <span className="om-avatar om-mcp-generic-icon" aria-hidden="true"><RemixIcon name="plug-line" size={24} /></span>
-    : <ProviderAvatar name={client.name} provider={{ id: client.brand, custom: false }} />;
+export function McpClientAvatar({ client, inDock = false, size = 32, onLightTile = false }: { client: typeof mcpClients[number]; inDock?: boolean; size?: number | 'fill'; onLightTile?: boolean }) {
+  const brand = inDock && client.id === 'codex' ? 'codex-mark' : client.brand;
+  if (client.id !== 'mcp') {
+    return <ProviderAvatar onLightTile={onLightTile} size={inDock ? 16 : size} name={client.name} provider={{ id: brand, custom: false }} />;
+  }
+  if (!inDock && size !== 'fill') {
+    return <Avatar aria-hidden="true" shape="square" size={size} className={onLightTile ? 'bg-(--od-neutral-n0) text-(--od-neutral-n11)' : undefined} icon={<RiPlugLine size={24} />} />;
+  }
+  return <span className="om-mcp-generic-icon inline-grid size-full place-items-center" aria-hidden="true">
+    <RiPlugLine size={inDock ? 16 : '100%'} />
+  </span>;
 }

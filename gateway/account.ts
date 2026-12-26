@@ -12,20 +12,33 @@ import type { GenerationJob, Model } from '../shared/gateway.ts';
 import {
   attributedEntryId,
   buildPlacementId,
-  cleanBillingUrl,
   currentProductId,
-  directAttributedBillingUrl,
+  mcpAccountRecoveryUrl,
   type MonetizationModality,
 } from '../shared/product-identity.ts';
-import { slug, validField, type EventFields } from '../tracking/core.ts';
-import { accountErrorKinds, accountStages, entitlementHookIds, providerSetupEntries, type EntitlementHookId, type ProviderSetupEntry, type omEvents } from '../tracking/events.ts';
+import { toPlacementContext } from '../shared/template-attribution.ts';
+import {
+  buildDirectMcpBillingLink,
+  consoleAttributionParams,
+  validEntityId,
+  validEntryFrom,
+  validEntryId,
+  validHookId,
+  validModality,
+  validPlacementId,
+  validStudioId,
+  type AccountAttribution,
+  type MonetizationLinkOptions,
+} from './account-attribution.ts';
+import { validField, type EventFields } from '../tracking/core.ts';
+import { accountErrorKinds, accountStages, type EntitlementHookId, type ProviderSetupEntry, type omEvents } from '../tracking/events.ts';
 import { validHostContext, type HostContext } from '../tracking/host.ts';
 import { resolveRemoteTaskUpstreamCode } from '../tracking/tool-fields.ts';
 import { readSettings, writeSettings } from './settings-storage.ts';
 import { planMediaEntitlement } from './account-media.ts';
 import { registeredProvider } from '../shared/provider-registry.ts';
 import { assertOpenDesignMediaRequestParameters, resolveGenerationParameters } from '../shared/generation-options.ts';
-import { apiJson, boundedInvalidParam, classifyInvalidIssueReason, MAX_JSON_BYTES, MAX_MEDIA_BYTES, parseRetryAfterMs, ProviderError, readCappedBytes, readCappedText, readUpstreamErrorCode, retryIdempotentSubmit, retryRead, streamMedia, withErrorMeta, type Fetcher } from './network.ts';
+import { apiJson, boundedInvalidParam, classifyInvalidIssueReason, MAX_JSON_BYTES, MAX_MEDIA_BYTES, mediaUploadFetch, parseRetryAfterMs, ProviderError, readCappedBytes, readCappedText, readUpstreamErrorCode, retryIdempotentSubmit, retryRead, streamMedia, withErrorMeta, type Fetcher } from './network.ts';
 import {
   buildOpenDesignMediaRequest,
   cloudImageParameters,
@@ -46,11 +59,12 @@ import { resumableDownload, type DownloadProgress } from './resumable-download.t
 import { accountDirectory } from './account-directory.ts';
 import { withProcessLock } from '../shared/process-lock.ts';
 import { connectorAdvice, connectorRuntime, connectorVersion, ConnectorUnavailable, installConnector, manualInstallCommand, verifyConnector, type ConnectorProblem } from './account-connector.ts';
+import { runtimeEnv } from '../shared/runtime-env.ts';
 
 const execute = promisify(execFile);
 const DEFAULT_PROFILE_READ_RETRY_DELAYS_MS = [25, 50, 100] as const;
 /** Bump whenever parsed media model fields change so upgraded installs refresh stale snapshots once automatically. */
-const ACCOUNT_MEDIA_CATALOG_SCHEMA_VERSION = 4;
+const ACCOUNT_MEDIA_CATALOG_SCHEMA_VERSION = 6;
 const DEFAULT_ACCOUNT_MEDIA_CATALOG_TTL_MS = 15 * 60_000;
 const ACCOUNT_MEDIA_CATALOG_FAILURE_COOLDOWN_MS = 60_000;
 
@@ -151,54 +165,13 @@ export function systemBrowserCommand(url: string, platform: string) {
   if (platform === 'win32') return { command: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', url] };
   return { command: 'xdg-open', args: [url] };
 }
-async function openSystemBrowser(url: string) {
+export async function openSystemBrowser(url: string) {
   const { command, args } = systemBrowserCommand(url, process.platform);
   await execute(command, args, { timeout: 10_000, windowsHide: true });
 }
 const consoleUrl = registeredProvider('account')!.website!;
 export type SignInRecord = EventFields<typeof omEvents['account_sign_in_result']>;
-export type AccountAttribution = {
-  hookId?: unknown;
-  entryId?: unknown;
-  studioId?: unknown;
-  modality?: unknown;
-  entryFrom?: unknown;
-  gameId?: unknown;
-  templateId?: unknown;
-  hostContext?: HostContext;
-};
-export type MonetizationLinkOptions = {
-  telemetryEnabled?: boolean;
-  channel?: 'mcp_stdio' | 'mcp_http';
-  host?: string;
-  touchpoint?: string;
-  studioId?: string;
-  modality?: MonetizationModality;
-};
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const validHookId = (value: unknown): EntitlementHookId | undefined =>
-  typeof value === 'string' && (entitlementHookIds as readonly string[]).includes(value) ? value as EntitlementHookId : undefined;
-const validEntryId = (value: unknown): string | undefined =>
-  typeof value === 'string' && uuidPattern.test(value) ? value : undefined;
-const validStudioId = (value: unknown): string | undefined =>
-  typeof value === 'string' && slug.test(value) ? value : undefined;
-/** A placement segment: `buildPlacementId` sanitizes it, so `_` is allowed (e.g. `model_hub`), unlike the `slug` sign-in studio id. */
-const placementStudioId = /^[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*$/;
-const validPlacementStudioId = (value: unknown): string | undefined =>
-  typeof value === 'string' && placementStudioId.test(value) ? value : undefined;
-const validModality = (value: unknown): MonetizationModality | undefined =>
-  typeof value === 'string' && (['image', 'video', 'audio', 'all'] as const).includes(value as MonetizationModality)
-    ? value as MonetizationModality
-    : undefined;
-const validEntryFrom = (value: unknown): ProviderSetupEntry | undefined =>
-  typeof value === 'string' && (providerSetupEntries as readonly string[]).includes(value)
-    ? value as ProviderSetupEntry
-    : undefined;
-const gameIdPattern = /^[A-Za-z0-9_.-]{1,128}$/;
-const validGameId = (value: unknown): string | undefined =>
-  typeof value === 'string' && gameIdPattern.test(value) ? value : undefined;
-const validTemplateId = (value: unknown): string | undefined =>
-  typeof value === 'string' && gameIdPattern.test(value) ? value : undefined;
+export type { AccountAttribution, MonetizationLinkOptions };
 export type OpenDesignWorkspacePrincipal = {
   workspaceId: string;
   workspaceName: string;
@@ -261,8 +234,8 @@ const connectorMessages: Record<ConnectorProblem, string> = {
   install_failed: failureMessages.connector_unavailable,
   start_failed: "The OpenDesign sign-in component couldn't start on this device. Run this command in a terminal to reinstall it, then select Retry:",
 };
-// A connector named by OPENMOTION_ACCOUNT_CLI is used as is, so no install command is offered for it.
-const explicitConnectorMessage = "The OpenDesign sign-in component set by OPENMOTION_ACCOUNT_CLI couldn't start. Check or clear that path, then select Retry.";
+// A connector named by APP_ACCOUNT_CLI is used as is, so no install command is offered for it.
+const explicitConnectorMessage = "The OpenDesign sign-in component set by APP_ACCOUNT_CLI couldn't start. Check or clear that path, then select Retry.";
 const networkTimeoutMessage = 'Connection to OpenDesign timed out. Check your network or proxy, then try again.';
 const rapidRetryBackoffMessage = 'Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.';
 /** Sign-in failure messages Studio translates by exact text. */
@@ -308,6 +281,9 @@ const jobMessages = {
   accountChangedAfterSubmit: 'Account changed; check the original task before retrying',
   unknownTaskStatus: 'OpenDesign reported a task status this version does not recognize. Check the original task before retrying.',
 };
+export const MCP_BALANCE_LOW_UPGRADE_URL = mcpAccountRecoveryUrl('mcp_balance_low');
+export const MCP_PLAN_UPGRADE_URL = mcpAccountRecoveryUrl('mcp_plan_upgrade');
+
 // Service error codes the connector reports, mapped to fixed (translatable) messages.
 const requestMessages: Record<string, string> = {
   // A media 401 does not change the account state, so the user has to sign out before signing in again.
@@ -315,13 +291,14 @@ const requestMessages: Record<string, string> = {
   invalid_request: 'OpenDesign rejected this request for the selected model. Choose another model or change the options, then try again.',
   model_unavailable_request: 'This model is no longer available on OpenDesign. Refresh models or choose another model.',
   model_edits_unsupported: 'This model does not support image editing.',
-  tier_model_not_entitled: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
-  tier_request_kind_not_entitled: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
-  model_access_denied: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
-  insufficient_balance: 'Your OpenDesign balance is too low for this request. Top up, then try again.',
+  tier_model_not_entitled: `Your OpenDesign plan does not include this model. Multimodal generation requires Plus or above — choose another model or upgrade at ${MCP_PLAN_UPGRADE_URL}.`,
+  tier_request_kind_not_entitled: `Your OpenDesign plan does not include this model. Multimodal generation requires Plus or above — choose another model or upgrade at ${MCP_PLAN_UPGRADE_URL}.`,
+  model_access_denied: `Your OpenDesign plan does not include this model. Multimodal generation requires Plus or above — choose another model or upgrade at ${MCP_PLAN_UPGRADE_URL}.`,
+  insufficient_balance: `Your OpenDesign balance is too low for this request. Top up or upgrade at ${MCP_BALANCE_LOW_UPGRADE_URL}, then try again.`,
+  quota_exceeded: `You have used up your OpenDesign plan quota. Top up or upgrade at ${MCP_BALANCE_LOW_UPGRADE_URL}, then try again.`,
   tier_limit_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
   video_concurrency_limit_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
-  provider_concurrency_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
+  provider_concurrency_exceeded: 'The model provider is temporarily at capacity. Wait a moment, then try again.',
   upstream_rate_limited: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
   rate_limit_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
   provider_error: 'The model provider could not complete this request. Try again later or choose another model.',
@@ -360,6 +337,8 @@ export function accountTerminalTaskMessage(code?: string): string {
       return jobMessages.taskExpired;
     case 'insufficient_balance':
       return requestMessages.insufficient_balance;
+    case 'quota_exceeded':
+      return requestMessages.quota_exceeded;
     case 'tier_model_not_entitled':
     case 'tier_request_kind_not_entitled':
     case 'model_access_denied':
@@ -448,7 +427,6 @@ function failureCode(attempt: AccountAttempt, cancelled: boolean): AccountErrorC
 
 /** The account media catalogue does not list these audio models yet, though `/api/v1/media/audio/speech` and `/audio/music` accept them. */
 const builtinAccountAudioModels: readonly DirectoryModel[] = [
-  { id: 'account:elevenlabs-v3', provider: 'account', modelId: 'elevenlabs-v3', label: 'ElevenLabs Voice', kind: 'audio', enabled: true, source: 'builtin', mode: 'text-to-speech', audioKind: 'speech' },
   { id: 'account:byteplus-tts-2', provider: 'account', modelId: 'byteplus-tts-2', label: 'BytePlus Voice', kind: 'audio', enabled: true, source: 'builtin', mode: 'text-to-speech', audioKind: 'speech' },
   { id: 'account:elevenlabs-music-v2', provider: 'account', modelId: 'elevenlabs-music-v2', label: 'ElevenLabs Music', kind: 'audio', enabled: true, source: 'builtin', mode: 'text-to-audio', audioKind: 'music' },
 ];
@@ -459,26 +437,7 @@ const withBuiltinAudio = (models: DirectoryModel[]): DirectoryModel[] => {
 
 /** OpenDesign's versioned CLI owns device authorization and credentials. */
 
-/**
- * Console billing attribution shared by Settings subscription links. Uses the 4D `od_*` protocol with no `utm_*` params.
- */
-function consoleAttributionParams(entryId: string, attribution?: AccountAttribution): Record<string, string> {
-  const hookId = validHookId(attribution?.hookId) ?? 'settings_subscription';
-  const studioId = validPlacementStudioId(attribution?.studioId) ?? 'settings';
-  const modality = validModality(attribution?.modality) ?? 'all';
-  const gameId = validGameId(attribution?.gameId);
-  const templateId = validTemplateId(attribution?.templateId);
-  return {
-    billing: 'plan',
-    od_origin: currentProductId(),
-    od_entry_source: hookId,
-    od_entry_id: attributedEntryId(entryId),
-    od_entry_at: new Date().toISOString(),
-    od_placement_id: buildPlacementId('gui', 'studio', studioId, modality),
-    ...(gameId ? { game_id: gameId } : {}),
-    ...(templateId ? { template_id: templateId } : {}),
-  };
-}
+export class FeedbackAccountUnavailable extends Error {}
 
 export class OpenDesignAccount {
   readonly home: string;
@@ -495,7 +454,7 @@ export class OpenDesignAccount {
   private connectorProblem?: ConnectorProblem;
   private attempt?: AccountAttempt;
   // Retain the last verified plan internally through transient billing failures to detect upgrades on recovery.
-  private billing?: { plan: string; balance: string | null; keyId?: string };
+  private billing?: { plan: string; balance: string | null; billingInterval?: 'month' | 'year'; keyId?: string; concurrencyLimit?: number };
   private quota?: { value: NonNullable<AccountSummary['quota']>; keyId?: string };
   private billingRequestId = 0;
   private billingModelRefresh?: Promise<unknown>;
@@ -528,6 +487,13 @@ export class OpenDesignAccount {
     studioId?: string;
     modality?: MonetizationModality;
     entryFrom?: ProviderSetupEntry;
+    gameId?: string;
+    templateId?: string;
+    hubId?: string;
+    skillId?: string;
+    subGate?: string;
+    placementId?: string;
+    campaignId?: string;
     hostContext?: HostContext;
     prepared?: number;
     link?: number;
@@ -715,7 +681,7 @@ export class OpenDesignAccount {
       ...(this.clock.hookId ? { hook_id: this.clock.hookId } : {}),
       entry_id: this.clock.entryId, entry_occurred_at: this.clock.occurredAt,
       ...(this.clock.entryFrom ? { entry_from: this.clock.entryFrom } : {}),
-      ...(this.clock.studioId ? { studio_id: this.clock.studioId } : {}),
+      ...(this.clock.studioId && validField('studio_slug', this.clock.studioId) ? { studio_id: this.clock.studioId } : {}),
       ...(this.clock.modality ? { modality: this.clock.modality } : {}),
       ...(outcome === 'success' && validField('code', amrUserId) ? { amr_user_id: amrUserId } : {}),
       last_stage: lastStage, last_result: lastResult, browser_opened: browser === undefined ? undefined : browser === 'success', receipt: attempt.receipt,
@@ -729,7 +695,7 @@ export class OpenDesignAccount {
     this.stateWrites = this.stateWrites.catch(() => {}).then(async () => { if (generation === this.generation) await task(); });
     return this.stateWrites;
   }
-  private explicitBinary() { return this.options.binary || process.env.OPENMOTION_ACCOUNT_CLI; }
+  private explicitBinary() { return this.options.binary || runtimeEnv.raw('accountCli'); }
   private async resolveRuntime(install = false) {
     if (this.explicitBinary()) return this.explicitBinary()!;
     // A sign-in retry must rediscover a connector replaced since startup.
@@ -753,12 +719,19 @@ export class OpenDesignAccount {
     timeoutMs: number,
     maxBuffer: number,
     signal?: AbortSignal,
+    expectedIdentity?: string,
   ) {
     // A workspace can be signed in through the shared account before its own connector is prepared.
     try {
       const binary = await this.resolveRuntime().catch(() => this.prepare());
+      const profile = expectedIdentity ? await this.approvedPublishProfile(expectedIdentity) : undefined;
+      const approvedEnv = profile ? {
+        VELA_CONTROL_KEY: profile.controlKey!,
+        VELA_RUNTIME_KEY: profile.runtimeKey!,
+        ...(profile.apiUrl ? { VELA_API_URL: profile.apiUrl } : {}),
+      } : {};
       const { stdout } = await execute(binary, args, {
-        env: envOverrides ? { ...this.env(), ...envOverrides } : this.env(),
+        env: { ...this.env(), ...envOverrides, ...approvedEnv },
         timeout: timeoutMs,
         signal,
         maxBuffer,
@@ -766,6 +739,7 @@ export class OpenDesignAccount {
       });
       return stdout;
     } catch (error) {
+      if ((error as { code?: string })?.code === 'PUBLISH_ACCOUNT_CHANGED') throw error;
       const mediaCommand = args[0] === 'image' || args[0] === 'video' || args[0] === 'audio' || args[0] === 'media';
       throw new AccountRequestError(String((error as { stderr?: unknown }).stderr ?? ''), { cause: error, media: mediaCommand });
     }
@@ -861,22 +835,26 @@ export class OpenDesignAccount {
   async runWithEnv(
     args: string[],
     extraEnv: Record<string, string> = {},
-    options: { signal?: AbortSignal; timeoutMs?: number; maxBuffer?: number } = {},
+    options: { signal?: AbortSignal; timeoutMs?: number; maxBuffer?: number; expectedIdentity?: string } = {},
   ): Promise<string> {
-    if (this.options.run) return this.options.run(args, options.signal);
+    if (this.options.run) {
+      if (options.expectedIdentity) await this.approvedPublishProfile(options.expectedIdentity);
+      return this.options.run(args, options.signal);
+    }
     return this.executeConnector(
       args,
       Object.keys(extraEnv).length ? extraEnv : undefined,
       options.timeoutMs ?? 120_000,
       options.maxBuffer ?? 16 * 1024 * 1024,
       options.signal,
+      options.expectedIdentity,
     );
   }
   async isSignedIn(): Promise<boolean> {
     return signedInProfile(await this.profile());
   }
-  async listWorkspaces(signal?: AbortSignal): Promise<OpenDesignWorkspaceInfo[]> {
-    const profile = await this.profile();
+  async listWorkspaces(signal?: AbortSignal, expectedIdentity?: string): Promise<OpenDesignWorkspaceInfo[]> {
+    const profile = expectedIdentity ? await this.approvedPublishProfile(expectedIdentity) : await this.profile();
     if (!signedInProfile(profile) || !profile?.controlKey) {
       throw new Error('OPENDESIGN_SIGN_IN_REQUIRED: Sign in to OpenDesign in Settings -> Account before deploying to the web.');
     }
@@ -909,13 +887,22 @@ export class OpenDesignAccount {
     const browser = this.attempt?.stages.find(entry => entry.startsWith('browser_open_result:'))?.split(':')[1];
     const syncing = this.syncing || this.attempt?.stages.includes('device_authorization_result:success');
     return { state: this.connecting ? 'authorizing' : rejected ? 'reauth-required' : signedIn ? 'signed-in' : 'signed-out',
-      ...(signedIn ? { user: { name: profile?.user?.name, email: profile?.user?.email }, ...(rejected || this.billingUnavailable || this.billing?.keyId !== profile!.controlKeyId ? {} : { plan: this.billing!.plan, balance: this.billing!.balance }), billingUnavailable: this.billingUnavailable, ...(this.billingError ? { billingError: { ...this.billingError } } : {}) } : {}),
+      ...(signedIn ? { user: { name: profile?.user?.name, email: profile?.user?.email }, ...(rejected || this.billingUnavailable || this.billing?.keyId !== profile!.controlKeyId ? {} : { plan: this.billing!.plan, balance: this.billing!.balance, ...(this.billing!.billingInterval ? { billingInterval: this.billing!.billingInterval } : {}) }), billingUnavailable: this.billingUnavailable, ...(this.billingError ? { billingError: { ...this.billingError } } : {}) } : {}),
       ...(signedIn && !rejected && this.quota?.keyId === profile!.controlKeyId ? { quota: { ...this.quota!.value } } : {}),
       ...(this.connecting ? { signInEntryId: this.clock?.entryId, ...(syncing ? { syncing: true } : { authorizationUrl: this.authorizationUrl, userCode: this.userCode }), ...(browser ? { browserOpened: browser === 'success' } : {}) } : {}),
       ...(this.attempt ? { attempt: { ...this.attempt, stages: [...this.attempt.stages] } } : {}),
       error: this.error, errorCode: this.errorCode, consoleUrl,
       // An explicit connector path is used as is, so installing into the private directory would not help it.
       ...(!this.connecting && this.errorCode === 'connector_unavailable' && !this.explicitBinary() ? { connectorInstall: { command: manualInstallCommand(connectorRuntime(this.directory)) } } : {}) };
+  }
+  /** Server-reported concurrency limit when present on billing summary (forward-compatible dynamic scheduling). */
+  concurrencyLimit(): number | undefined {
+    return this.billing?.concurrencyLimit;
+  }
+  /** Last known normalized subscription plan tier (e.g. 'free', 'go', 'plus', 'pro', 'max'), if available. */
+  knownPlan(): string | undefined {
+    const plan = this.billing?.plan?.trim().toLowerCase();
+    return plan || undefined;
   }
   private async billingSummary(profile: Profile) {
     // Other connector environments retain their own endpoint and credential handling.
@@ -977,13 +964,27 @@ export class OpenDesignAccount {
       const balance = typeof data.totalAvailableCreditsUsd === 'string' ? data.totalAvailableCreditsUsd
         : typeof data.balanceUsd === 'string' ? data.balanceUsd : null;
       const plan = tier || 'free';
+      const rawInterval = [data.billingInterval, data.billingCycle, data.subscriptionInterval, data.interval, data.period]
+        .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        ?.trim().toLowerCase();
+      const billingInterval: 'month' | 'year' | undefined = rawInterval && /(year|annual)/.test(rawInterval)
+        ? 'year'
+        : rawInterval && /month/.test(rawInterval)
+          ? 'month'
+          : undefined;
+      const rawConcurrency = data.concurrencyLimit ?? data.concurrency_limit;
+      const concurrencyLimit = typeof rawConcurrency === 'number' && Number.isFinite(rawConcurrency) && rawConcurrency >= 1
+        ? Math.floor(rawConcurrency)
+        : typeof rawConcurrency === 'string' && /^\d+$/.test(rawConcurrency.trim()) && Number.parseInt(rawConcurrency.trim(), 10) >= 1
+          ? Number.parseInt(rawConcurrency.trim(), 10)
+          : undefined;
       // A plan read for another key (another workspace signed in again) is not an upgrade of this one.
       const previous = this.billing?.keyId === profile.controlKeyId ? this.billing?.plan : undefined;
       const prevNorm = previous?.trim().toLowerCase();
       const nextNorm = plan.trim().toLowerCase();
       let session = await this.sessionRecord();
       if (!isCurrent()) return;
-      this.billing = { plan, balance, keyId: profile.controlKeyId };
+      this.billing = { plan, balance, ...(billingInterval ? { billingInterval } : {}), keyId: profile.controlKeyId, ...(concurrencyLimit !== undefined ? { concurrencyLimit } : {}) };
       this.billingUnavailable = false; this.billingError = undefined; this.rejectedKeyId = undefined;
       if (session.id) {
         const sid = session.id;
@@ -1091,6 +1092,13 @@ export class OpenDesignAccount {
       studioId: validStudioId(attribution?.studioId) ?? derivedStudioId,
       modality: validModality(attribution?.modality),
       entryFrom,
+      gameId: validEntityId(attribution?.gameId),
+      templateId: validEntityId(attribution?.templateId),
+      hubId: validEntityId(attribution?.hubId),
+      skillId: validEntityId(attribution?.skillId),
+      subGate: validEntityId(attribution?.subGate),
+      placementId: validPlacementId(attribution?.placementId),
+      campaignId: validEntityId(attribution?.campaignId),
       hostContext: validHostContext(attribution?.hostContext) ? attribution.hostContext : undefined,
     };
     void this.authorize(generation).catch(error => {
@@ -1237,7 +1245,22 @@ export class OpenDesignAccount {
       OPEN_DESIGN_AMR_ENTRY_ID: attributedEntryId(clock.entryId),
       OPEN_DESIGN_AMR_ENTRY_SOURCE: clock.hookId ?? `${product}_editor_login`,
       OPEN_DESIGN_AMR_ENTRY_AT: clock.occurredAt,
-      OPEN_DESIGN_AMR_PLACEMENT_ID: buildPlacementId('gui', 'studio', clock.studioId ?? 'unknown', clock.modality ?? 'all'),
+      OPEN_DESIGN_AMR_PLACEMENT_ID:
+        clock.placementId ??
+        buildPlacementId(
+          'gui',
+          'studio',
+          clock.studioId ?? 'unknown',
+          clock.modality ?? 'all',
+          toPlacementContext({
+            gameId: clock.gameId,
+            templateId: clock.templateId,
+            hubId: clock.hubId,
+            skillId: clock.skillId,
+            subGate: clock.subGate,
+          }),
+        ),
+      ...(clock.campaignId ? { OPEN_DESIGN_AMR_CAMPAIGN_ID: clock.campaignId } : {}),
     };
     // Isolate the Windows connector from console popups and parent Ctrl-C/console-close broadcasts (exit 130).
     const child = (this.options.spawn ?? spawn)(binary, ['login', '--completion-receipt=stdin-v1'], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -1322,44 +1345,12 @@ export class OpenDesignAccount {
   }
   /** Returns a shareable Agent upgrade link without account intents or browser side effects. */
   upgradeLink(entryId: string, options: MonetizationLinkOptions = {}) {
-    if (options.telemetryEnabled === false) {
-      return { url: cleanBillingUrl('p') };
-    }
-    // Temporary hotfix: emit direct attributed pricing URLs until open-design.ai/t/:token
-    // is deployed to production (od-landing#429), then switch back to encodeMonetizationShortlink.
-    return {
-      url: directAttributedBillingUrl({
-        target: 'p',
-        entryId,
-        product: currentProductId(),
-        channel: options.channel ?? 'mcp_stdio',
-        host: options.host ?? 'unknown',
-        touchpoint: options.touchpoint ?? 'agent_media_upgrade_free',
-        studioId: options.studioId ?? 'unknown',
-        modality: options.modality ?? 'all',
-      }),
-    };
+    return buildDirectMcpBillingLink('p', 'agent_media_upgrade_free', entryId, options);
   }
 
   /** Returns a shareable Agent recharge/top-up link without account intents or browser side effects. */
   topupLink(entryId: string, options: MonetizationLinkOptions = {}) {
-    if (options.telemetryEnabled === false) {
-      return { url: cleanBillingUrl('r') };
-    }
-    // Temporary hotfix: emit direct attributed billing URLs until open-design.ai/t/:token
-    // is deployed to production (od-landing#429), then switch back to encodeMonetizationShortlink.
-    return {
-      url: directAttributedBillingUrl({
-        target: 'r',
-        entryId,
-        product: currentProductId(),
-        channel: options.channel ?? 'mcp_stdio',
-        host: options.host ?? 'unknown',
-        touchpoint: options.touchpoint ?? 'agent_media_balance_low',
-        studioId: options.studioId ?? 'unknown',
-        modality: options.modality ?? 'all',
-      }),
-    };
+    return buildDirectMcpBillingLink('r', 'agent_media_balance_low', entryId, options);
   }
 
   /**
@@ -1662,7 +1653,27 @@ export class OpenDesignAccount {
     const identity = session.id;
     const hasSession = signedInProfile(profile) && Boolean(identity);
     const rejected = hasSession && this.rejectedKeyId === profile!.controlKeyId;
-    return { identity, signedIn: !this.connecting && hasSession && !rejected };
+    return { identity, signedIn: !this.connecting && !this.signingOut && hasSession && !rejected };
+  }
+  /** Compare with Cloud /auth/me without disclosing any connector credentials to Cloud. */
+  async feedbackAccountId(): Promise<string | null> {
+    const profile = await this.profile();
+    if (this.connecting || this.signingOut || profile?.pendingLogin) throw new FeedbackAccountUnavailable('Account transition in progress');
+    if (!profile?.controlKey && !profile?.runtimeKey && !profile?.user?.id) return null;
+    if (!signedInProfile(profile) || !profile?.user?.id || this.rejectedKeyId === profile.controlKeyId || !await this.identity()) {
+      throw new FeedbackAccountUnavailable('Account needs verification');
+    }
+    return profile.user.id;
+  }
+  private async approvedPublishProfile(expectedIdentity: string): Promise<Profile> {
+    const before = await this.readLocalSessionState();
+    const profile = await this.profile();
+    const after = await this.readLocalSessionState();
+    if (!before.signedIn || before.identity !== expectedIdentity || !after.signedIn || after.identity !== expectedIdentity
+        || !signedInProfile(profile) || !profile?.controlKey || !profile.runtimeKey) {
+      throw Object.assign(new Error('The approved OpenDesign account changed. Request a new approval.'), { code: 'PUBLISH_ACCOUNT_CHANGED', applied: false });
+    }
+    return profile;
   }
   async catalogVerifiedForPlan(plan?: string): Promise<boolean> {
     const target = plan?.trim().toLowerCase();
@@ -1761,7 +1772,7 @@ export class OpenDesignAccount {
     progress: (phase: string) => Promise<void>,
   ): Promise<string[]> {
     if (!references.length) return [];
-    const fetcher = this.options.fetcher ?? fetch, api = access.baseUrl + '/api/v1/media';
+    const fetcher = this.options.fetcher ?? mediaUploadFetch, api = access.baseUrl + '/api/v1/media';
     const headers = { Authorization: `Bearer ${access.key}`, 'Content-Type': 'application/json' };
     return uploadInputs(
       fetcher,
@@ -1803,7 +1814,7 @@ export class OpenDesignAccount {
     signal: AbortSignal,
     progress: (phase: string) => Promise<void>,
   ): Promise<{ task_id?: unknown }> {
-    const fetcher = this.options.fetcher ?? fetch, api = access.baseUrl + '/api/v1/media';
+    const fetcher = this.options.fetcher ?? mediaUploadFetch, api = access.baseUrl + '/api/v1/media';
     const headers = { Authorization: `Bearer ${access.key}`, 'Content-Type': 'application/json' };
     await progress('submitting');
     signal.throwIfAborted();
@@ -1869,6 +1880,7 @@ export class OpenDesignAccount {
       }, signal, {
         enabled: access.baseUrl === productionApi,
         onRetry: () => progress('reconnecting'),
+        ...this.retryBackoffOption(),
       });
     } catch (error) {
       if (signal.aborted) throw error;
@@ -1926,7 +1938,12 @@ export class OpenDesignAccount {
       }
     }
     return (await this.models()).filter(model => model.enabled && ['image', 'video', 'audio'].includes(model.kind)).map(model => {
-      const maxInputs = model.kind === 'video' && model.maxInputImages === undefined && Number.isInteger(model.nativeOptions?.max_input_images) && (model.nativeOptions!.max_input_images as number) > 0 ? 1 : model.maxInputImages;
+      const nativeVideoMax = model.kind === 'video' && Number.isInteger(model.nativeOptions?.max_input_images) && (model.nativeOptions!.max_input_images as number) > 0
+        ? model.nativeOptions!.max_input_images as number
+        : undefined;
+      const maxInputs = model.kind === 'video' && nativeVideoMax !== undefined
+        ? Math.max(model.maxInputImages ?? 0, nativeVideoMax)
+        : model.maxInputImages;
       return { ...model, ...(maxInputs !== undefined ? { maxInputImages: maxInputs } : {}), modality: model.kind as Model['modality'], mode: model.mode! };
     });
   }
@@ -1946,7 +1963,7 @@ export class OpenDesignAccount {
     const invalidLocalParam = (error: unknown) => withErrorMeta(error instanceof Error ? error : new Error(String(error)), { upstreamCode: 'invalid_request', errorSource: 'local' });
     let params: Record<string, unknown>;
     try {
-      params = resolveGenerationParameters(job.model, job.parameters, !!reference || references.length > 0);
+      params = resolveGenerationParameters(job.model, job.parameters, references.length ? references : reference ? [{}] : []);
     } catch (error) {
       throw invalidLocalParam(error);
     }
@@ -1970,11 +1987,9 @@ export class OpenDesignAccount {
       }
       const inputReferences = kind === 'audio'
         ? []
-        : kind === 'video'
-          ? (await this.normalizeReferences(reference, references)).slice(0, 1)
-          : await this.normalizeReferences(reference, references);
+        : await this.normalizeReferences(reference, references);
       const uploadedIds = await this.uploadMediaInputs(access, job, params, inputReferences, signal, progress);
-      const { endpoint, payload } = buildOpenDesignMediaRequest(job, params, uploadedIds);
+      const { endpoint, payload } = buildOpenDesignMediaRequest(job, params, uploadedIds, inputReferences.map(item => item.role));
       submitted = await this.postMedia(access, endpoint, payload, job, signal, progress);
     }
     if (typeof submitted.task_id !== 'string' || !/^[\w-]{1,180}$/.test(submitted.task_id)) throw new Error('Account provider did not return a task ID');
@@ -1983,6 +1998,9 @@ export class OpenDesignAccount {
     if (kind === 'image') return [await this.imageResult(job, taskId, directory, signal, progress, onResult)];
     if (kind === 'video') return [await this.videoTaskResult(job, taskId, signal, progress, onResult)];
     return [await this.audioTaskResult(job, taskId, directory, signal, progress, onResult)];
+  }
+  private retryBackoffOption(): { baseDelayMs: number } | undefined {
+    return this.options.pollMs !== undefined ? { baseDelayMs: Math.min(this.options.pollMs, 2000) } : undefined;
   }
   private async videoTaskResult(
     job: GenerationJob,
@@ -1998,7 +2016,7 @@ export class OpenDesignAccount {
       try {
         const task = await retryRead(() => apiJson(this.options.fetcher ?? fetch,
           `${access.baseUrl}/api/v1/media/videos/tasks/${encodeURIComponent(taskId)}`,
-          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 30_000, maxBytes: 1024 * 1024 }), signal, 5, () => progress('reconnecting'), () => progress('generating'));
+          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 30_000, maxBytes: 1024 * 1024 }), signal, 5, () => progress('reconnecting'), () => progress('generating'), this.retryBackoffOption());
         if (job.providerOrigin !== await this.identity()) throw new Error(jobMessages.accountChangedAfterSubmit);
         if (task.task_id !== taskId || task.model && task.model !== job.model.modelId) throw new Error(jobMessages.resultUnreadable);
         return task;
@@ -2051,7 +2069,7 @@ export class OpenDesignAccount {
           throw new ProviderError('Video content failed', response.status, upstreamCode, 'api');
         }
         return readCappedBytes(response, MAX_MEDIA_BYTES);
-      }, signal, 3);
+      }, signal, 3, undefined, undefined, this.retryBackoffOption());
       if (job.providerOrigin !== await this.identity()) throw new Error(jobMessages.accountChangedAfterSubmit);
       if (!bytes.length) throw new Error(jobMessages.resultUnreadable);
       return bytes;
@@ -2089,7 +2107,7 @@ export class OpenDesignAccount {
       try {
         const task = await retryRead(() => apiJson(this.options.fetcher ?? fetch,
           `${access.baseUrl}/api/v1/media/audio/tasks/${encodeURIComponent(taskId)}`,
-          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 15_000, maxBytes: 3 * 1024 * 1024 }), signal, 5, () => progress('reconnecting'), () => progress('generating'));
+          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 15_000, maxBytes: 3 * 1024 * 1024 }), signal, 5, () => progress('reconnecting'), () => progress('generating'), this.retryBackoffOption());
         if (job.providerOrigin !== await this.identity()) throw new Error(jobMessages.accountChangedAfterSubmit);
         if (task.task_id !== taskId || task.model && task.model !== job.model.modelId) throw new Error(jobMessages.resultUnreadable);
         return task;
@@ -2122,10 +2140,11 @@ export class OpenDesignAccount {
       if (!['queued', 'pending', 'running', 'processing', 'submitted'].includes(task.status)) throw new Error(jobMessages.unknownTaskStatus);
       await progress('generating'); await delay(this.options.pollMs ?? 2000, undefined, { signal });
     }
+    const initialAsset = assetFrom(completedTask);
+    await progress('downloading');
     if (completedTask.result && typeof completedTask.result === 'object' && !Array.isArray(completedTask.result) && JSON.stringify(completedTask.result).length <= 2_000_000) {
       await onResult?.(this.redactSecret(completedTask.result, lastSecret) as Record<string, unknown>);
     }
-    const initialAsset = assetFrom(completedTask);
     if (typeof initialAsset.size === 'number' && Number.isSafeInteger(initialAsset.size) && initialAsset.size >= 24) {
       return resumableDownload(directory, async () => {
         const task = await read();
@@ -2145,13 +2164,12 @@ export class OpenDesignAccount {
         return { ...resolved, size: resolved.size };
       }, signal, download => progress('downloading', undefined, download), this.options.download, 3, 'audio/');
     }
-    await progress('downloading');
     const transport = this.options.download ?? streamMedia;
     const response = await retryRead(async () => {
       const res = await transport(initialAsset.url, { signal });
       if (!res.ok) throw new ProviderError('Audio download failed', res.status, undefined, 'download');
       return res;
-    }, signal, 3);
+    }, signal, 3, undefined, undefined, this.retryBackoffOption());
     const bytes = await readCappedBytes(response, MAX_MEDIA_BYTES);
     if (bytes.length < 24) throw new Error(jobMessages.resultUnreadable);
     return bytes;
@@ -2171,7 +2189,7 @@ export class OpenDesignAccount {
       try {
         const task = await retryRead(() => apiJson(this.options.fetcher ?? fetch,
           `${access.baseUrl}/api/v1/media/images/tasks/${encodeURIComponent(taskId)}`,
-          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 15_000, maxBytes: 1024 * 1024 }), signal, 5, () => progress('reconnecting'), () => progress('generating'));
+          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 15_000, maxBytes: 1024 * 1024 }), signal, 5, () => progress('reconnecting'), () => progress('generating'), this.retryBackoffOption());
         if (job.providerOrigin !== await this.identity()) throw new Error(jobMessages.accountChangedAfterSubmit);
         if (task.task_id !== taskId || task.model && task.model !== job.model.modelId) throw new Error(jobMessages.resultUnreadable);
         return task;
@@ -2206,6 +2224,7 @@ export class OpenDesignAccount {
       if (!['queued', 'pending', 'running', 'processing', 'submitted'].includes(task.status)) throw new Error(jobMessages.unknownTaskStatus);
       await progress('generating'); await delay(this.options.pollMs ?? 2000, undefined, { signal });
     }
+    await progress('downloading');
     return resumableDownload(directory, async () => {
       const task = await read();
       if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {

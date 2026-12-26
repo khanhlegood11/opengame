@@ -2,19 +2,12 @@ import { Button } from "open-design-ui/button";
 import { Tooltip } from "../components/ui/Tooltip";
 import { useState, type ReactNode } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
-import { designSystemAsset, providerIcons, modelBrandId } from '../../../packages/design-system/index.js';
+import { providerArtwork } from './providerArtwork';
+import { modelBrandId } from '../../../packages/design-system/index.js';
 import type { ProviderConnection } from '../../../shared/provider-directory';
 import { RemixIcon } from '../icons/RemixIcons';
 import { useI18n } from '../i18n/I18n';
 import { Skeleton } from '../components/ui/Skeleton';
-
-// Version media-model artwork with the Studio bundle, including on already-running editor servers.
-const modelArtwork = import.meta.glob<string>([
-  '../../../packages/design-system/providers/models/*.svg',
-  '../../../packages/design-system/providers/*-mark.svg',
-], {
-  eager: true, import: 'default', query: '?url&no-inline',
-});
 
 export function SettingsLoading() {
   const { t } = useI18n();
@@ -24,12 +17,12 @@ export function SettingsError({ retry }: { retry: () => void }) {
   const { t } = useI18n();
   return <div className="om-empty" role="alert"><RemixIcon name="error-warning-line" size={28} /><h2 className="om-subtitle">{t('Could not load settings')}</h2><p className="om-muted">{t('Check your connection and try again.')}</p><Button variant="ghost" className="om-button h-auto" onClick={retry}>{t('Retry')}</Button></div>;
 }
-export function SettingsDialog({ title, onClose, children, returnFocus, className = '' }: { title: string; onClose: () => void; children: ReactNode; returnFocus?: HTMLElement | null; className?: string }) {
+export function SettingsDialog({ title, headerContent, onClose, children, returnFocus, className = '' }: { title: string; headerContent?: ReactNode; onClose: () => void; children: ReactNode; returnFocus?: HTMLElement | null; className?: string }) {
   const { t } = useI18n();
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}><Dialog.Portal>
     <Dialog.Backdrop forceRender className="hf-overlay-backdrop om-settings-backdrop" />
     <Dialog.Popup data-feedback-modal className={`om-dialog om-settings-dialog ${className}`} finalFocus={returnFocus ? closeType => (closeType === 'mouse' || closeType === 'touch' || closeType === 'pen' ? false : returnFocus) : undefined} onKeyDown={event => event.stopPropagation()}>
-      <header className="om-settings-row"><Dialog.Title className="om-subtitle">{title}</Dialog.Title><Dialog.Close className="motion-icon-button" aria-label={t('Close')}><RemixIcon name="close-line" size={20} /></Dialog.Close></header>
+      <header className="om-settings-row"><Dialog.Title className={headerContent ? "sr-only" : "om-subtitle"}>{title}</Dialog.Title>{headerContent}<Dialog.Close className="motion-icon-button" aria-label={t('Close')}><RemixIcon name="close-line" size={20} /></Dialog.Close></header>
       {children}
     </Dialog.Popup>
   </Dialog.Portal></Dialog.Root>;
@@ -43,20 +36,9 @@ type ProviderAvatarProps = {
   preferMark?: boolean;
 };
 
-type ProviderArtwork = {
-  file?: string;
-  markFile?: string;
-  monochrome?: boolean;
-  padded?: boolean;
-  symbol?: string;
-};
-
 export function ProviderAvatar({ name, provider, preferMark }: ProviderAvatarProps) {
   const [failed, setFailed] = useState<string>();
-  const icon = provider && !provider.custom ? (providerIcons as Record<string, ProviderArtwork>)[provider.id] : undefined;
-  const markFile = preferMark ? icon?.markFile : undefined;
-  const file = markFile ?? icon?.file;
-  const src = file ? modelArtwork[`../../../packages/design-system/${file}`] ?? designSystemAsset(file) : undefined;
+  const { icon, markFile, src } = providerArtwork(provider?.custom ? undefined : provider?.id, preferMark);
   const hasArtwork = Boolean(src && failed !== src);
   return <span
     className="om-avatar om-provider-avatar"

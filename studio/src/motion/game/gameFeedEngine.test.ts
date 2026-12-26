@@ -2,6 +2,10 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
+import { gameApi } from './gameCatalog';
+import * as gameCatalogRuntime from './gameCatalogRuntime';
+import { initialLocalFeedTemplates } from './starterBundledGames';
+import { setCachedCloudDisklessMode } from '../../utils/cloudRuntime';
 import { CURATED_TOP_EARNING_ORDER, type GameCard, type GameGenre } from '../../../../shared/game-contract';
 import {
   buildRoundFeedSeed,
@@ -295,6 +299,42 @@ describe('gameFeedEngine', () => {
     }
   });
 
+  it('coalesces intent and click into one server pick, then buffers upcoming games without the full catalog', async () => {
+    setCachedCloudDisklessMode(true);
+    const catalog = vi.spyOn(gameApi, 'catalog');
+    const first = makeGame('first-pick');
+    const second = makeGame('second-pick');
+    const picks = vi.spyOn(gameApi, 'randomTrial').mockImplementation(async request => ({
+      items: request.limit === 1 ? [first] : [second], totalAvailable: 500, cycled: false,
+    }));
+    const root = createRoot(document.createElement('div'));
+    let controller: GameFeedController;
+    function Probe() {
+      controller = useGameFeedController({ enabled: true, currentGameId: null });
+      return null;
+    }
+    try {
+      await act(async () => { root.render(createElement(Probe)); });
+      expect(picks).not.toHaveBeenCalled();
+      await act(async () => {
+        const intent = controller.preparePool();
+        expect((await controller.pickSurpriseGame())?.id).toBe(first.id);
+        await intent;
+      });
+      expect(picks.mock.calls.map(([request]) => request.limit)).toEqual([1, 6]);
+      expect(picks.mock.calls[1][0].excludeIds).toContain(first.id);
+      expect(controller!.totalPoolCount).toBe(500);
+      await act(async () => { expect(controller.goNext()?.id).toBe(second.id); });
+      await act(async () => { expect(controller.goPrevious()?.id).toBe(first.id); });
+      expect(catalog).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => { root.unmount(); });
+      picks.mockRestore();
+      catalog.mockRestore();
+      setCachedCloudDisklessMode(null);
+    }
+  });
+
   it('seeds forward lookahead on landing when enabled and dispatches warm preview-url prewarm requests', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ url: null, games: [] }), { status: 200 }));
@@ -331,6 +371,43 @@ describe('gameFeedEngine', () => {
       container.remove();
       vi.useRealTimers();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves initial starter templates when loadBundledGames rejects in non-cloud mode', async () => {
+    setCachedCloudDisklessMode(false);
+    const catalog = vi.spyOn(gameApi, 'catalog').mockRejectedValue(new Error('offline'));
+    const loadBundled = vi.spyOn(gameCatalogRuntime, 'loadBundledGames').mockRejectedValue(new Error('chunk failed'));
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    let controller: GameFeedController | null = null;
+
+    function Probe() {
+      controller = useGameFeedController({ enabled: true, currentGameId: null });
+      return null;
+    }
+
+    try {
+      await act(async () => {
+        root.render(createElement(Probe));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await controller!.preparePool();
+      });
+      const poolIds = new Set(controller!.poolIndex.items.map(item => item.game.id));
+      for (const starter of initialLocalFeedTemplates) {
+        expect(poolIds.has(starter.id)).toBe(true);
+      }
+      expect(controller!.totalPoolCount).toBeGreaterThanOrEqual(initialLocalFeedTemplates.length);
+    } finally {
+      await act(async () => { root.unmount(); });
+      container.remove();
+      catalog.mockRestore();
+      loadBundled.mockRestore();
+      setCachedCloudDisklessMode(null);
     }
   });
 });

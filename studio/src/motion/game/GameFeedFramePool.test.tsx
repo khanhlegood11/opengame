@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GameCard } from '../../../../shared/game-contract';
 import { I18nProvider } from '../../i18n/I18n';
 import { resetExternalCoverOriginHealthForTest } from './externalPlayableGames';
+import { clearGamePreviewOriginCache, prefetchPublicTrialFrame } from './gameCatalog';
+import { setCachedCloudDisklessMode } from '../../utils/cloudRuntime';
+import { prefetchGameEntry } from './gameEntryPrefetch';
 import { GameFeedFramePool } from './GameFeedFramePool';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -81,6 +84,61 @@ afterEach(() => {
 });
 
 describe('GameFeedFramePool', () => {
+  it.each([undefined, '55555555-5555-4555-8555-555555555555'])(
+    'reuses a public cloud prewarm when the frame mounts, including publication %s',
+    async publication => {
+      setCachedCloudDisklessMode(true);
+      try {
+        const active = makeGame('public-arcade', { templatePublicationId: publication });
+        const signedUrl = '/motion-api/games/public-arcade/play/~t/om_gpt_public/index.html?rev=server-revision';
+        const fetcher = vi.fn(async (input: RequestInfo | URL) => String(input).includes('/preview-url')
+          ? Response.json({ url: signedUrl, expiresAt: new Date(Date.now() + 600_000).toISOString() })
+          : Response.json({ phase: 'cached' }));
+        vi.stubGlobal('fetch', fetcher);
+        prefetchPublicTrialFrame({ ...active, source: 'mine' });
+        expect(fetcher).not.toHaveBeenCalled();
+        const prefetch = prefetchGameEntry(active);
+        await vi.advanceTimersByTimeAsync(0);
+        const hint = document.head.querySelector<HTMLLinkElement>('link[rel="prefetch"]')!;
+        expect(hint).toBeTruthy();
+        expect(container.querySelector('iframe')).toBeNull();
+        hint.dispatchEvent(new Event('load'));
+        await prefetch;
+        // Click-time prewarming still shares the signed URL with the actual frame.
+        prefetchPublicTrialFrame(active);
+        await act(async () => {
+          root.render(<I18nProvider initialLocale="en"><GameFeedFramePool
+            activeGame={active} transitionDirection={null} audioPref={{ muted: true, volume: 1 }}
+            reloadEpochById={{}} activeIframeRef={{ current: null }}
+          /></I18nProvider>);
+        });
+        const urls = fetcher.mock.calls.map(([url]) => String(url));
+        expect(urls.some(url => url.includes('/load-status'))).toBe(!publication);
+        const requests = urls.filter(url => url.includes('preview-url'));
+        expect(requests).toHaveLength(1);
+        const params = new URL(requests[0], window.location.href).searchParams;
+        expect(params.get('kind')).toBe('template');
+        expect(params.get('warm')).toBe('1');
+        expect(params.has('rev')).toBe(false);
+        expect(params.get('templatePublicationId')).toBe(publication ?? null);
+        const element = container.querySelector('iframe')!;
+        const frame = new URL(element.src);
+        expect(frame.origin).toBe(window.location.origin);
+        expect(element.getAttribute('sandbox')?.split(/\s+/).sort()).toEqual([
+          'allow-forms', 'allow-modals', 'allow-pointer-lock', 'allow-popups', 'allow-scripts',
+        ]);
+        expect(frame.href).toBe(hint.href);
+        expect(frame.pathname).toContain('/~t/om_gpt_public/');
+        expect(frame.searchParams.get('rev')).toBe('server-revision');
+        expect(frame.searchParams.get('updatedAt')).toBe(active.updatedAt);
+        expect(frame.searchParams.get('templatePublicationId')).toBe(publication ?? null);
+      } finally {
+        clearGamePreviewOriginCache();
+        setCachedCloudDisklessMode(null);
+      }
+    },
+  );
+
   it('mounts active solo first, staggers warm slots, mutes background frames, and promotes at 0ms', async () => {
     const active = makeGame('beach-soccer-pro', { orientation: 'landscape' });
     const next1 = makeGame('knit-yarn-unravel', { orientation: 'portrait' });
@@ -348,6 +406,7 @@ describe('GameFeedFramePool', () => {
     await act(async () => {
       vi.advanceTimersByTime(3600);
     });
+    await act(async () => { vi.advanceTimersByTime(180); });
     expect(slot().querySelector('.om-gf-poster-layer')).toBeNull();
     expect(slot().querySelector('.om-gf-poster-progress')).not.toBeNull();
     const slowBar = slot().querySelector('.om-gf-slow-bar')!;
@@ -482,6 +541,7 @@ describe('GameFeedFramePool', () => {
     await act(async () => {
       vi.advanceTimersByTime(3100);
     });
+    await act(async () => { vi.advanceTimersByTime(180); });
     expect(slot().querySelector('.om-gf-poster-layer')).toBeNull();
     expect(slot().querySelector('.om-gf-slow-bar')?.textContent).toContain(
       'Taking longer than expected',
@@ -743,6 +803,7 @@ describe('GameFeedFramePool', () => {
     await act(async () => {
       vi.advanceTimersByTime(8200);
     });
+    await act(async () => { vi.advanceTimersByTime(180); });
     expect(slot().querySelector('.om-gf-poster-layer')).toBeNull();
     expect(slot().querySelector('.om-gf-poster-progress')).not.toBeNull();
     expect(slot().querySelector('.om-gf-slow-bar')?.getAttribute('data-stalled')).toBe('true');
@@ -751,6 +812,11 @@ describe('GameFeedFramePool', () => {
     // Programmatic focus + top-level window blur (tab/app switch, DevTools, OS dialog)
     // leaves document.hasFocus() === false and must NOT dismiss the loading indicators.
     const iframe = slot().querySelector<HTMLIFrameElement>('iframe')!;
+    expect(new URL(iframe.src).origin).toBe(new URL(externalTennis.external!.url).origin);
+    expect(new URL(iframe.src).origin).not.toBe(window.location.origin);
+    expect(iframe.getAttribute('sandbox')?.split(/\s+/).sort()).toEqual([
+      'allow-pointer-lock', 'allow-popups', 'allow-same-origin', 'allow-scripts',
+    ]);
     iframe.focus();
     const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     await act(async () => {
@@ -841,5 +907,36 @@ describe('GameFeedFramePool', () => {
       vi.advanceTimersByTime(190);
     });
     expect(slot().querySelector('.om-gf-poster-layer')).toBeNull();
+  });
+
+  it('preconnects the isolated preview origin without crossorigin for game iframe navigations', async () => {
+    const previewOrigin = 'https://preview-game-test.example.com';
+    const meta = document.createElement('meta');
+    meta.name = 'openmotion-preview-origin';
+    meta.content = previewOrigin;
+    document.head.append(meta);
+    try {
+      const active = makeGame('isolated-preconnect-game');
+      await act(async () => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <GameFeedFramePool
+              activeGame={active}
+              transitionDirection={null}
+              audioPref={{ muted: true, volume: 0 }}
+              reloadEpochById={{}}
+              activeIframeRef={{ current: null }}
+            />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+      });
+      const link = document.head.querySelector<HTMLLinkElement>(`link[rel="preconnect"][href="${previewOrigin}"]`);
+      expect(link).not.toBeNull();
+      expect(link?.getAttribute('crossorigin')).toBeNull();
+    } finally {
+      meta.remove();
+      document.head.querySelectorAll(`link[rel="preconnect"][href="${previewOrigin}"]`).forEach(el => el.remove());
+    }
   });
 });

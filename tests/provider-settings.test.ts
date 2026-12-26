@@ -87,7 +87,7 @@ function mediaTransport(directory: string) {
       }
       assert.ok(url.startsWith(`${productionApi}/api/v1/media/`), `unexpected URL: ${url}`);
       const apiPath = url.slice(`${productionApi}/api/v1/media`.length);
-      if (method === 'GET' && apiPath === '/models?include_audio=true&expand=schema') {
+      if (method === 'GET' && apiPath === '/models?include_audio=true') {
         const scenario = await readMode();
         if (['billing-free', 'billing-topup', 'billing-malformed', 'billing-go', 'billing-missing'].includes(scenario)) {
           return Response.json({ models: [] });
@@ -488,7 +488,7 @@ test('signed-in accounts expose built-in audio fallbacks when omitted by the rem
   // A live catalogue entry with enabled=false must suppress the built-in fallback.
   const disabled = new OpenDesignAccount(store.directory, {
     fetcher: (async (input: any) => {
-      assert.equal(String(input), `${productionApi}/api/v1/media/models?include_audio=true&expand=schema`);
+      assert.equal(String(input), `${productionApi}/api/v1/media/models?include_audio=true`);
       return Response.json({ models: [{ model: 'elevenlabs-music-v2', kind: 'audio_music', enabled: false }] });
     }) as Fetcher,
     run: async args => {
@@ -543,8 +543,8 @@ test('source installations use the connector locked with their dependencies inst
   const packaged = createRequire(import.meta.url)('@powerformer/vela-cli').resolveVelaCliBin() as string | null;
   if (!packaged) return t.skip('The connector has no binary for this platform');
   await fixture(async store => {
-    const explicit = process.env.OPENMOTION_ACCOUNT_CLI; delete process.env.OPENMOTION_ACCOUNT_CLI;
-    t.after(() => { if (explicit !== undefined) process.env.OPENMOTION_ACCOUNT_CLI = explicit; });
+    const explicit = process.env.APP_ACCOUNT_CLI; delete process.env.APP_ACCOUNT_CLI;
+    t.after(() => { if (explicit !== undefined) process.env.APP_ACCOUNT_CLI = explicit; });
     const account = new OpenDesignAccount(store.directory); t.after(() => account.close());
     // Preparation may install; it must pick the checkout's binary before `vela` on PATH or the private installation.
     assert.equal(await account['prepare'](), packaged);
@@ -832,7 +832,7 @@ test('sign-in failures are classified by the stage reached and logged without ac
   assert.equal((await attempt('login-interrupted', { authorize: false })).errorCode, 'interrupted');
   const missing = await attempt('', { binary: path.join(store.directory, 'missing-connector'), authorize: false });
   assert.equal(missing.errorCode, 'connector_unavailable');
-  assert.equal(missing.error, "The OpenDesign sign-in component set by OPENMOTION_ACCOUNT_CLI couldn't start. Check or clear that path, then select Retry.");
+  assert.equal(missing.error, "The OpenDesign sign-in component set by APP_ACCOUNT_CLI couldn't start. Check or clear that path, then select Retry.");
   // An explicit connector path is used as is, so the private-directory command would not help it.
   assert.equal(missing.connectorInstall, undefined);
   const denied = await attempt('login-denied');
@@ -1516,7 +1516,7 @@ test('concurrent billing reads keep the latest plan and sync newly entitled acco
       if (billingReads === 2) return stale401.promise;
       return Response.json({ membershipTier: 'Plus', balanceUsd: '4.00' });
     }
-    assert.equal(url, `${productionApi}/api/v1/media/models?include_audio=true&expand=schema`);
+    assert.equal(url, `${productionApi}/api/v1/media/models?include_audio=true`);
     if (++catalogReads === 1) return staleCatalog.promise;
     return Response.json({ models: [{ model: 'new-plus-image', kind: 'image' }] });
   }) as Fetcher;
@@ -2055,7 +2055,7 @@ test('production account media discovery fetches /api/v1/media/models directly v
     fetcher: (async (input: any, init: any = {}) => {
       const url = String(input), method = (init.method ?? 'GET').toUpperCase();
       assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer prod-control-key');
-      if (method === 'GET' && url === 'https://amr-api.open-design.ai/api/v1/media/models?include_audio=true&expand=schema') {
+      if (method === 'GET' && url === 'https://amr-api.open-design.ai/api/v1/media/models?include_audio=true') {
         return Response.json({
           models: [
             { model: 'future-video-v2', kind: 'video', enabled: true, capabilities: { durations: [4, 6], ratios: ['16:9'] } },
@@ -2254,19 +2254,19 @@ test('account video first-frame uploads via HTTP as role=first_frame, accepts >2
   assert.equal(media.submissions.length, 2);
 }));
 
-test('the account directory is per user, except for temporary workspaces and an explicit MOTION_ACCOUNT_DIR', () => {
+test('the account directory is per user, except for temporary workspaces and an explicit APP_ACCOUNT_DIR', () => {
   assert.equal(sharedAccountDirectory('darwin', {}, '/synthetic/account-holder'), '/synthetic/account-holder/Library/Application Support/OpenDesign/account');
   assert.equal(sharedAccountDirectory('win32', { LOCALAPPDATA: 'C:\\Profile\\AppData\\Local' }, 'C:\\Profile'), 'C:\\Profile\\AppData\\Local\\OpenDesign\\account');
   assert.equal(sharedAccountDirectory('win32', {}, 'C:\\Profile'), 'C:\\Profile\\AppData\\Local\\OpenDesign\\account');
   assert.equal(sharedAccountDirectory('linux', {}, '/synthetic/account-holder'), '/synthetic/account-holder/.local/share/OpenDesign/account');
   assert.equal(sharedAccountDirectory('linux', { XDG_DATA_HOME: '/data/xdg' }, '/synthetic/account-holder'), '/data/xdg/OpenDesign/account');
-  const env = { ...process.env }; delete env.MOTION_ACCOUNT_DIR;
-  // Workspaces selected by different installations, channels or MOTION_DATA_DIR values share one sign-in.
+  const env = { ...process.env }; delete env.APP_ACCOUNT_DIR;
+  // Workspaces selected by different installations, channels or APP_DATA_DIR values share one sign-in.
   const workspace = path.join(path.dirname(fileURLToPath(import.meta.url)), 'never-created-workspace');
   assert.equal(accountDirectory(workspace, env), sharedAccountDirectory(process.platform, env));
   assert.equal(accountDirectory(path.join(workspace, '-dev'), env), sharedAccountDirectory(process.platform, env));
   assert.equal(accountDirectory(path.join(tmpdir(), 'motion-scratch'), env), path.join(path.resolve(tmpdir()), 'motion-scratch', 'account'));
-  assert.equal(accountDirectory(workspace, { ...env, MOTION_ACCOUNT_DIR: '/srv/motion/account' }), path.resolve('/srv/motion/account'));
+  assert.equal(accountDirectory(workspace, { ...env, APP_ACCOUNT_DIR: '/srv/motion/account' }), path.resolve('/srv/motion/account'));
 });
 
 const restoredSharedAccount = new WeakSet<object>();
@@ -2274,10 +2274,10 @@ const restoredSharedAccount = new WeakSet<object>();
 function sharedAccount(t: { after: (fn: () => void) => void }, directory: string) {
   if (!restoredSharedAccount.has(t)) {
     restoredSharedAccount.add(t);
-    const previous = process.env.MOTION_ACCOUNT_DIR;
-    t.after(() => { if (previous === undefined) delete process.env.MOTION_ACCOUNT_DIR; else process.env.MOTION_ACCOUNT_DIR = previous; });
+    const previous = process.env.APP_ACCOUNT_DIR;
+    t.after(() => { if (previous === undefined) delete process.env.APP_ACCOUNT_DIR; else process.env.APP_ACCOUNT_DIR = previous; });
   }
-  process.env.MOTION_ACCOUNT_DIR = directory;
+  process.env.APP_ACCOUNT_DIR = directory;
 }
 
 test('workspaces with different data directories share one sign-in, catalogue and sign-out', t => fixture(async store => {
@@ -2431,7 +2431,7 @@ test('Go account unlocks live AMR-entitled models like magi-2 while keeping un-e
         balanceUsd: tier === 'plus' || tier === 'pro' ? '12.50' : '0.00',
       });
     }
-    if (url === `${productionApi}/api/v1/media/models?include_audio=true&expand=schema`) {
+    if (url === `${productionApi}/api/v1/media/models?include_audio=true`) {
       catalogFetches++;
       if (catalogFails) return new Response('upstream error', { status: 500 });
       if (tier === 'free') return Response.json({ models: [] });
@@ -2640,7 +2640,7 @@ test('failed post-login billing read never binds a later downgraded plan to the 
       if (failBilling) return new Response('unavailable', { status: 500 });
       return Response.json({ membershipTier: tier, balanceUsd: tier === 'pro' ? '10.00' : '0.00' });
     }
-    if (url === `${productionApi}/api/v1/media/models?include_audio=true&expand=schema`) {
+    if (url === `${productionApi}/api/v1/media/models?include_audio=true`) {
       return Response.json({
         models: tier === 'pro'
           ? [{ model: 'magi-2', kind: 'video', enabled: true }, { model: 'gpt-image-2.6-flare', kind: 'image', enabled: true }]
@@ -2680,7 +2680,7 @@ test('Free and Go entitlement gate blocks all five submission routes, refreshes 
       if (billingStatus === 401) return Response.json({ error: 'invalid_api_key' }, { status: 401 });
       return Response.json({ membershipTier: tier === 'free' ? null : tier, balanceUsd: tier === 'plus' ? '10.00' : '0.00' });
     }
-    if (url === `${productionApi}/api/v1/media/models?include_audio=true&expand=schema`) {
+    if (url === `${productionApi}/api/v1/media/models?include_audio=true`) {
       if (tier === 'free') return Response.json({ models: [] });
       if (tier === 'go') {
         return Response.json({
@@ -2842,7 +2842,7 @@ test('Free and Go entitlement gate blocks all five submission routes, refreshes 
   await assert.rejects(
     phase1.call('openmotion_capability_run', {
       capabilityId: 'speech',
-      model: 'elevenlabs-v3',
+      model: 'byteplus-tts-2',
       prompt: 'Free bare audio model',
       requestId: 'entitle-named-bare-1',
     }),
@@ -2851,7 +2851,7 @@ test('Free and Go entitlement gate blocks all five submission routes, refreshes 
   await assert.rejects(
     phase1.call('openmotion_capability_run', {
       capabilityId: 'text-to-image',
-      model: 'account:elevenlabs-v3',
+      model: 'account:byteplus-tts-2',
       prompt: 'Audio model on image capability',
       requestId: 'entitle-named-mismatch-1',
     }),

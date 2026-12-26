@@ -1,11 +1,12 @@
-import { Button } from 'open-design-ui/button';
-import { Menu, MenuRadioGroup, MenuRadioItem } from '../components/ui/Menu';
-import { IconButton } from 'open-design-ui/icon-button';
-import { Tooltip } from '../components/ui/Tooltip';
+import { RiArrowDownSLine, RiDeleteBinLine, RiSearchLine } from 'open-design-ui-studio/icons';
+import { Input } from 'open-design-ui-studio/input';
+import { Button } from 'open-design-ui-studio/button';
+import { Dropdown, DropdownTrigger, DropdownContent, DropdownRadioGroup, DropdownRadioItem } from 'open-design-ui-studio/dropdown';
+import { IconButton } from 'open-design-ui-studio/icon-button';
+import { Tooltip, TooltipTrigger, TooltipContent } from 'open-design-ui-studio/tooltip';
 import { useI18n } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
 import { preloadWorkspacePage } from '../router/lazyPages';
-import { assetKinds, type AssetKind, type useAssetBrowser } from './AssetBrowser';
+import { assetKinds, useAssetSourceOptions, type AssetKind, type useAssetBrowser } from './AssetBrowser';
 
 /**
  * Library toolbar: asset kinds plus, when enabled, Games and Brand Kit integrated into the same Library workspace.
@@ -22,18 +23,18 @@ export function AssetGalleryToolbar({ browser, onKindChange, games = false, onGa
   onBrandKits?: () => void;
 }) {
   const { t } = useI18n();
-  const { kind, query, setQuery, source, setSource, sort, setSort } = browser;
-  const sources = [{ value: 'all', label: t('All sources') }, { value: 'generated', label: t('AI generated') }, { value: 'upload', label: t('Local upload') }];
+  const { kind, query, setQuery, submitQuery, source, setSource, sort, setSort } = browser;
+  const sources = useAssetSourceOptions();
   const sorts = [{ value: 'newest', label: t('Newest') }, { value: 'oldest', label: t('Oldest first') }, { value: 'name', label: t('Name') }];
   return <div className="om-asset-gallery-toolbar">
     <div className="om-asset-gallery-browse">
       <nav className="om-asset-tabs" aria-label={t('Asset types')}>
-        {assetKinds.map(item => <Button variant="plain" key={item.id} className="om-nav-item" aria-current={kind === item.id && !games && !brandKits ? 'page' : undefined} onClick={() => onKindChange(item.id)}>{t(item.id === 'all' ? 'All' : item.label)}</Button>)}
-        {onGames && <Button variant="plain" className="om-nav-item" aria-current={games ? 'page' : undefined} onClick={onGames}>{t('Games')}</Button>}
+        {assetKinds.map(item => <Button variant={kind === item.id && !games && !brandKits ? 'secondary' : 'ghost'} size="sm" key={item.id} aria-current={kind === item.id && !games && !brandKits ? 'page' : undefined} onClick={() => onKindChange(item.id)}>{t(item.id === 'all' ? 'All' : item.label)}</Button>)}
+        {onGames && <Button variant={games ? 'secondary' : 'ghost'} size="sm" aria-current={games ? 'page' : undefined} onClick={onGames}>{t('Games')}</Button>}
         {onBrandKits && (
           <Button
-            variant="plain"
-            className="om-nav-item"
+            variant={brandKits ? 'secondary' : 'ghost'}
+            size="sm"
             aria-current={brandKits ? 'page' : undefined}
             onPointerEnter={() => preloadWorkspacePage('brandKit')}
             onFocus={() => preloadWorkspacePage('brandKit')}
@@ -43,20 +44,40 @@ export function AssetGalleryToolbar({ browser, onKindChange, games = false, onGa
           </Button>
         )}
       </nav>
-      {!games && !brandKits && <><span className="om-divider om-asset-toolbar-divider" aria-hidden="true" />
+      {!games && !brandKits && <><span className="bg-(--od-border-subtle) om-asset-toolbar-divider" aria-hidden="true" />
       <div className="om-asset-gallery-options">
-        <Menu modal={false} aria-label={t('Source')} trigger={<Button variant="plain" className="om-nav-item" data-compact aria-label={t('Source')}>{sources.find(item => item.value === source)?.label}<RemixIcon name="arrow-down-s-line" size={14} /></Button>}>
-          <MenuRadioGroup value={source} onValueChange={value => setSource(String(value))}>{sources.map(item => <MenuRadioItem key={item.value} value={item.value} closeOnClick>{item.label}</MenuRadioItem>)}</MenuRadioGroup>
-        </Menu>
-        <Menu modal={false} aria-label={t('Sort')} trigger={<Button variant="plain" className="om-nav-item" data-compact aria-label={t('Sort')}>{sorts.find(item => item.value === sort)?.label}<RemixIcon name="arrow-down-s-line" size={14} /></Button>}>
-          <MenuRadioGroup value={sort} onValueChange={value => setSort(String(value))}>{sorts.map(item => <MenuRadioItem key={item.value} value={item.value} closeOnClick>{item.label}</MenuRadioItem>)}</MenuRadioGroup>
-        </Menu>
+        <Dropdown modal={false}>
+          <DropdownTrigger render={<Button variant="ghost" size="sm" aria-label={t('Source')}>{sources.find(item => item.value === source)?.label}<RiArrowDownSLine size={14} /></Button>} />
+          <DropdownContent data-odui-surface="studio" positionerClassName="z-200" aria-label={t('Source')} align="start">
+            <DropdownRadioGroup value={source} onValueChange={value => setSource(String(value))}>{sources.map(item => <DropdownRadioItem key={item.value} value={item.value} closeOnClick>{item.label}</DropdownRadioItem>)}</DropdownRadioGroup>
+          </DropdownContent>
+        </Dropdown>
+        <Dropdown modal={false}>
+          <DropdownTrigger render={<Button variant="ghost" size="sm" aria-label={t('Sort')}>{sorts.find(item => item.value === sort)?.label}<RiArrowDownSLine size={14} /></Button>} />
+          <DropdownContent data-odui-surface="studio" positionerClassName="z-200" aria-label={t('Sort')} align="start">
+            <DropdownRadioGroup value={sort} onValueChange={value => setSort(String(value))}>{sorts.map(item => <DropdownRadioItem key={item.value} value={item.value} closeOnClick>{item.label}</DropdownRadioItem>)}</DropdownRadioGroup>
+          </DropdownContent>
+        </Dropdown>
       </div></>}
     </div>
     <div className="om-asset-gallery-tools">
-      <label className="om-field om-asset-search"><RemixIcon name="search-line" size={16} /><input type="search" aria-label={t(games ? 'Search games' : 'Search library assets')} placeholder={t(games ? 'Search games' : 'Search library assets')} value={query} onChange={event => setQuery(event.target.value)} maxLength={200} /></label>
-      <Tooltip label={t('Trash')}><IconButton size="lg" variant={kind === 'trash' && !games && !brandKits ? 'secondary' : 'ghost'} aria-label={t('Trash')} aria-pressed={kind === 'trash' && !games && !brandKits} icon={<RemixIcon name="delete-bin-line" size={16} />} onClick={() => onKindChange('trash')} /></Tooltip>
+      <Input className="om-asset-search" prefix={<RiSearchLine size={16} />}
+        type="search"
+        aria-label={t(games ? 'Search games' : 'Search library assets')}
+        placeholder={t(games ? 'Search games' : 'Search library assets')}
+        value={query}
+        onChange={event => setQuery(event.currentTarget.value)}
+        onBlur={event => setQuery(event.currentTarget.value)}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            if (games) setQuery(event.currentTarget.value);
+            else submitQuery(event.currentTarget.value);
+          }
+        }}
+        maxLength={200}
+      />
+      <Tooltip><TooltipTrigger render={<IconButton size="lg" variant={kind === 'trash' && !games && !brandKits ? 'secondary' : 'ghost'} aria-label={t('Trash')} aria-pressed={kind === 'trash' && !games && !brandKits} icon={<RiDeleteBinLine size={16} />} onClick={() => onKindChange('trash')} />} /><TooltipContent positionerClassName="z-200">{t('Trash')}</TooltipContent></Tooltip>
     </div>
-    {(query || (source !== 'all' && !games && !brandKits)) && <div className="om-asset-gallery-clear"><Button variant="plain" className="om-nav-item" onClick={() => { setQuery(''); setSource('all'); }}>{t('Clear filters')}</Button></div>}
+    {(query || (source !== 'all' && !games && !brandKits)) && <div className="om-asset-gallery-clear"><Button variant="ghost" onClick={() => { setQuery(''); setSource('all'); }}>{t('Clear filters')}</Button></div>}
   </div>;
 }

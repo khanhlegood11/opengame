@@ -56,7 +56,6 @@ export function looksLikeDeck(html: string): boolean {
  * and a tiny postMessage bridge for element picking, hover highlighting and deck navigation.
  */
 export function buildBridgeSrcDoc(rawHtml: string, baseHref: string, token: string, pickEnabled: boolean): string {
-  const escapedBase = baseHref.replace(/"/g, '&quot;');
   const safeToken = JSON.stringify(token);
   const bridge = `<script data-om-design-bridge>
 (function(){
@@ -92,14 +91,6 @@ ${DESIGN_DECK_BRIDGE}
 
   function describe(el) {
     const rect = el.getBoundingClientRect();
-    const computed = getComputedStyle(el);
-    const styleKeys = ['display', 'position', 'width', 'height', 'color', 'backgroundColor', 'fontSize', 'fontWeight', 'fontFamily', 'padding', 'margin', 'borderRadius', 'gap', 'zIndex'];
-    const styles = {};
-    for (let i = 0; i < styleKeys.length; i++) {
-      const k = styleKeys[i];
-      if (computed[k]) styles[k] = String(computed[k]);
-    }
-    const classes = Array.from(el.classList || []).filter(c => !c.startsWith('om-')).slice(0, 6);
     const tagName = el.tagName.toLowerCase();
     const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 240);
     const label = el.getAttribute('aria-label') || (text ? text.slice(0, 48) : tagName);
@@ -107,10 +98,8 @@ ${DESIGN_DECK_BRIDGE}
       selector: cssPath(el),
       elementId: el.id || undefined,
       tagName,
-      classes: classes.length ? classes : undefined,
       label,
       text: text || undefined,
-      styles,
       htmlHint: (el.outerHTML || '').slice(0, 320),
       box: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
     };
@@ -156,11 +145,18 @@ ${DESIGN_DECK_BRIDGE}
 })();
 </script>`;
 
+  let out = withPreviewBase(rawHtml, baseHref);
+  if (/<\/body>/i.test(out)) out = out.replace(/<\/body>/i, `${bridge}\n</body>`);
+  else out += `\n${bridge}`;
+  return out;
+}
+
+/** Keep relative assets on the signed file's directory when Vite renders a fetched preview. */
+export function withPreviewBase(rawHtml: string, baseHref: string): string {
+  const escapedBase = baseHref.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
   const baseTag = `<base href="${escapedBase}" />`;
   let out = rawHtml;
   if (/<head\b[^>]*>/i.test(out)) out = out.replace(/<head\b[^>]*>/i, m => `${m}\n${baseTag}`);
   else out = `${baseTag}\n${out}`;
-  if (/<\/body>/i.test(out)) out = out.replace(/<\/body>/i, `${bridge}\n</body>`);
-  else out += `\n${bridge}`;
   return out;
 }

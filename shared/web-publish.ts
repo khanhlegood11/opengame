@@ -10,7 +10,7 @@ export type WebPublishTargetKind = typeof webPublishTargetKinds[number];
 
 export type WebPublishMode = 'publish' | 'resume' | 'new_link';
 export type WebPublishStatus = 'published' | 'stopped';
-export type WebPublishFreshness = 'fresh' | 'outdated' | 'unknown';
+export type WebPublishFreshness = 'fresh' | 'current' | 'outdated' | 'unknown';
 export type WebPublishAccountState = 'signed-out' | 'authorizing' | 'signed-in' | 'reauth-required' | 'unavailable';
 
 export type WebPublishTarget = {
@@ -126,6 +126,8 @@ export const webPublishRoutes = {
     `${WEB_PUBLISH_API}/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
 } as const;
 
+export const webPublishReadOnlySubActions = ['deploy_status', 'status', 'list'] as const;
+
 export const webPublishToolDescription =
   ' Use action=web_publish with webPublish={command:"publish"|"status"|"unpublish"|"list", targetKind:"design"|"game"|"html"|"motion", ...} to bundle local referenced assets and publish any HTML-expressed project, playable game (including embedUrl for community HTTPS games), or standalone HTML file/folder to a unique Open Design Cloud share link.';
 
@@ -138,6 +140,7 @@ export const webPublishToolArguments = {
       enum: ['publish', 'status', 'unpublish', 'list'],
       description: 'Operation to run: publish/update a live HTTPS link, inspect status and content freshness, stop sharing, or list all publications.',
     },
+    approvalId: { type: 'string', format: 'uuid', description: 'Approval ID from a Studio-confirmed publish or unpublish request.' },
     targetKind: {
       enum: ['design', 'game', 'html', 'motion'],
       description: 'What is being published: a Design Studio project, Game Studio game, Motion project HTML bundle, or standalone HTML file/folder.',

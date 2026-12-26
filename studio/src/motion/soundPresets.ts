@@ -143,35 +143,37 @@ export const DURATION_PRESETS = [15, 30, 60] as const;
 export const SFX_DURATION_PRESETS = [2, 5, 10] as const;
 export const SPEED_PRESETS = [0.8, 1, 1.2] as const;
 
-/** Normalize a phrase for idempotent prompt-tag detection across locales. */
-function normalizeSegment(value: string): string {
-  return value.trim().toLowerCase();
+const tagBoundary = /[,，、;；.!?。！？\n]/.source;
+const leadingTagSeparator = new RegExp(`^[ \\t]*${tagBoundary}+[ \\t]*`);
+
+/** Match the whole tag, including punctuation inside a translated phrase. */
+function findPromptTag(prompt: string, tagText: string) {
+  const tag = tagText.trim();
+  if (!tag) return null;
+  const literal = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|${tagBoundary})([ \\t]*)${literal}(?=[ \\t]*(?:$|${tagBoundary}))`, 'i').exec(prompt);
 }
 
 export function hasPromptTag(prompt: string, tagText: string): boolean {
-  const needle = normalizeSegment(tagText);
-  if (!needle) return false;
-  return prompt
-    .split(/[,，、;\n]+/)
-    .map(normalizeSegment)
-    .some(segment => segment === needle || segment.includes(needle));
+  return Boolean(findPromptTag(prompt, tagText));
 }
 
 export function togglePromptTag(prompt: string, tagText: string, cjkSeparator = false): string {
   const cleanTag = tagText.trim();
   if (!cleanTag) return prompt;
-  const trimmed = prompt.trim();
-  if (!trimmed) return cleanTag;
-  const needle = normalizeSegment(cleanTag);
-  const parts = trimmed.split(/[,，、;]+/).map(part => part.trim()).filter(Boolean);
-  const existingIndex = parts.findIndex(part => normalizeSegment(part) === needle);
-  const joiner = cjkSeparator ? '，' : ', ';
-  if (existingIndex >= 0) {
-    parts.splice(existingIndex, 1);
-    return parts.join(joiner);
+  const match = findPromptTag(prompt, cleanTag);
+  if (match) {
+    const after = prompt.slice(match.index + match[0].length);
+    if (!match[1]) return after.replace(leadingTagSeparator, '');
+    const before = prompt.slice(0, match.index);
+    if (/^[,，、]$/.test(match[1])) return before + after;
+    const nextTag = after.match(/^[ \t]*[,，、][ \t]*/);
+    return before + match[1] + (nextTag ? match[2] + after.slice(nextTag[0].length) : after);
   }
+  const trimmed = prompt.trimEnd();
+  if (!trimmed) return cleanTag;
   const hasTrailingPunctuation = /[,.!?;，。！？；、]$/.test(trimmed);
-  return hasTrailingPunctuation ? `${trimmed} ${cleanTag}` : `${trimmed}${joiner}${cleanTag}`;
+  return trimmed + (hasTrailingPunctuation ? ' ' : cjkSeparator ? '，' : ', ') + cleanTag;
 }
 
 /** Estimate natural narration length in seconds for mixed CJK and Latin scripts, adjusted for speech speed. */
@@ -264,57 +266,4 @@ export function resolveSavedVoiceName(
   return undefined;
 }
 
-/** Deterministic musical silhouette for saved audio assets without decoding every file upfront. */
-export function deterministicWaveform(seed: string, barCount = 44): number[] {
-  let hash = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const bars: number[] = [];
-  for (let i = 0; i < barCount; i++) {
-    hash ^= hash << 13;
-    hash ^= hash >>> 17;
-    hash ^= hash << 5;
-    const norm = ((hash >>> 0) % 1000) / 1000;
-    const pos = i / Math.max(1, barCount - 1);
-    const edge = Math.sin(Math.PI * Math.min(1, Math.max(0.08, pos)));
-    const swell = 0.65 + 0.35 * Math.sin(pos * Math.PI * 3.5 + (seed.charCodeAt(0) % 5));
-    const height = Math.round(14 + (0.28 + norm * 0.72) * edge * swell * 82);
-    bars.push(Math.max(12, Math.min(96, height)));
-  }
-  return bars;
-}
-
-/** Resample a waveform envelope smoothly to any target bar count (supports both downsampling and upsampling). */
-export function resampleWaveform(waveform: readonly number[], targetBars: number): number[] {
-  if (!waveform.length || targetBars <= 0) return [];
-  if (waveform.length === targetBars) return [...waveform];
-  if (waveform.length < targetBars) {
-    const output: number[] = [];
-    const last = waveform.length - 1;
-    for (let i = 0; i < targetBars; i++) {
-      const pos = targetBars > 1 ? (i * last) / (targetBars - 1) : 0;
-      const lo = Math.floor(pos);
-      const hi = Math.min(last, lo + 1);
-      const t = pos - lo;
-      output.push(Math.max(6, Math.round(waveform[lo] * (1 - t) + waveform[hi] * t)));
-    }
-    return output;
-  }
-  const step = waveform.length / targetBars;
-  const output: number[] = [];
-  for (let i = 0; i < targetBars; i++) {
-    const start = Math.floor(i * step);
-    const end = Math.max(start + 1, Math.floor((i + 1) * step));
-    let sum = 0;
-    let peak = 0;
-    for (let j = start; j < end && j < waveform.length; j++) {
-      sum += waveform[j];
-      if (waveform[j] > peak) peak = waveform[j];
-    }
-    const avg = sum / (end - start);
-    output.push(Math.max(6, Math.round(avg * 0.7 + peak * 0.3)));
-  }
-  return output;
-}
+export { deterministicWaveform, resampleWaveform } from './waveform';

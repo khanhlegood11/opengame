@@ -195,23 +195,27 @@ it('keeps the provider directory guidance and text models when the account summa
   expect(useDefault.disabled).toBe(false);
 });
 
-for (const [summary, heading, action] of [
-  [{ state: 'signed-out' }, 'Sign in to start multimodal generation', 'Sign in with OpenDesign'],
-  [{ state: 'signed-in', plan: 'go' }, 'Go', 'Upgrade to Plus'],
-  [{ state: 'signed-in', plan: 'free' }, 'Free plan', 'Upgrade to Plus'],
-] as const) it(`shows the account page ${heading} guide on the OpenDesign provider and keeps its models`, async () => {
+it('shows the account page Sign in guide on the OpenDesign provider and omits retired Free/Go UpgradeGuide while keeping models', async () => {
   const textModel = { id: 'account:language-one', provider: 'account', modelId: 'language-one', label: 'Language One', kind: 'text', enabled: true, source: 'live' };
   vi.stubGlobal('fetch', vi.fn(async (url: string) => /\/settings\/account(\?|$)/.test(String(url))
-    ? Response.json({ consoleUrl: 'https://console.example', ...summary })
-    : Response.json({ providers: [{ ...account, configured: summary.state === 'signed-in' }], models: [textModel], defaults: {} })));
+    ? Response.json({ consoleUrl: 'https://console.example', state: 'signed-out' })
+    : Response.json({ providers: [{ ...account, configured: false }], models: [textModel], defaults: {} })));
   await mount('account');
   const guide = document.querySelector('.om-plan-guide')!;
-  expect(guide.querySelector('.om-plan-guide-head h2')?.textContent).toBe(heading);
-  expect(guide.textContent).toContain('Images'); expect(guide.textContent).toContain('Music'); expect(guide.textContent).toContain('Multimodal from $14/mo');
-  expect(guide.textContent).toContain(action);
-  expect(document.querySelector('.om-account-callout')).toBeNull();
-  expect(document.querySelector('.om-provider-detail-inner > .om-settings-tags')).toBeNull();
+  expect(guide.querySelector('.om-plan-guide-head h2')?.textContent).toBe('Sign in to start multimodal generation');
+  expect(guide.textContent).toContain('Sign in with OpenDesign');
   expect(document.body.textContent).toContain('Language One');
+
+  for (const plan of ['go', 'free'] as const) {
+    act(() => root?.unmount());
+    document.body.innerHTML = '';
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => /\/settings\/account(\?|$)/.test(String(url))
+      ? Response.json({ consoleUrl: 'https://console.example', state: 'signed-in', plan })
+      : Response.json({ providers: [{ ...account, configured: true }], models: [textModel], defaults: {} })));
+    await mount('account');
+    expect(document.querySelector('[data-guide="upgrade"]')).toBeNull();
+    expect(document.body.textContent).toContain('Language One');
+  }
 });
 
 it('starts with OpenDesign detail open on the embedded signed-out handoff', async () => {
@@ -239,7 +243,7 @@ it('explains unavailable billing on the upgrade handoff and retries inline', asy
   summary = { state: 'signed-in', plan: 'go', billingUnavailable: false };
   await act(async () => click('Refresh'));
   expect(fetcher).toHaveBeenCalledWith('/motion-api/settings/account?refresh=true', expect.anything());
-  expect(document.querySelector('[data-guide="upgrade"]')?.textContent).toContain('Upgrade to Plus');
+  expect(document.querySelector('[data-guide="upgrade"]')).toBeNull();
   expect(document.body.textContent).not.toContain('OpenDesign billing is unavailable');
   expect(directoryCalls(fetcher)).toBe(1);
 });
@@ -525,4 +529,64 @@ it('groups and pins Official channels together, sinks setupRequired providers wi
   // Setup-required providers (ComfyUI) hide the dead Models 0 section.
   await act(async () => [...document.querySelectorAll<HTMLButtonElement>('.om-provider-item')].find(el => el.textContent?.includes('ComfyUI'))!.click());
   expect(document.querySelector('.om-model-section')).toBeNull();
+});
+
+it('pairs SignInGuide and UpgradeGuide views and clicks on page=settings and area=entitlement_gate inside ModelSettings (OPEND-6953)', async () => {
+  const { buildBrowserTrackingRuntimeConfig } = await import('../../../shared/tracking-runtime-config.ts');
+  const { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } = await import('./trackingV2');
+  const sent: Array<{ event_name: string; properties: Record<string, unknown> }> = [];
+  Object.defineProperty(navigator, 'doNotTrack', { configurable: true, value: '0' });
+  configureTrackingV2(buildBrowserTrackingRuntimeConfig({
+    protocol: 'v2', env: 'test', surface: 'cloud_web', appVersion: '2.0.0', appCommit: '1234567',
+    posthogEnabled: true, allowlistEnabled: true,
+  }));
+  try {
+    // 1. Signed-out ModelSettings -> SignInGuide view + sign_in click both carry page='settings', area='entitlement_gate'
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/motion-api/tracking')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { events?: typeof sent };
+        if (Array.isArray(body.events)) sent.push(...body.events);
+        return Response.json({ ok: true });
+      }
+      if (String(url).endsWith('/settings/account/login')) return Response.json({ state: 'authorizing' });
+      if (/\/settings\/account(\?|$)/.test(String(url))) return Response.json({ state: 'signed-out' });
+      return Response.json({ providers: [account], models: [], defaults: {} });
+    }));
+    await mount('account');
+    await act(async () => click('Sign in with OpenDesign'));
+    await flushTrackingV2();
+
+    const signInViews = sent.filter(e => e.event_name === 'element_viewed' && e.properties.hook_id === 'settings_signin');
+    const signInClicks = sent.filter(e => e.event_name === 'element_clicked' && e.properties.element === 'sign_in');
+    expect(signInViews).toHaveLength(1);
+    expect(signInViews[0]!.properties).toMatchObject({
+      page: 'settings', area: 'entitlement_gate', element: 'gate', hook_id: 'settings_signin',
+    });
+    expect(signInClicks).toHaveLength(1);
+    expect(signInClicks[0]!.properties).toMatchObject({
+      page: 'settings', area: 'entitlement_gate', element: 'sign_in', hook_id: 'settings_signin',
+      entry_id: signInViews[0]!.properties.entry_id,
+    });
+
+    // 2. Signed-in Free plan ModelSettings omits the retired UpgradeGuide card
+    act(() => root?.unmount());
+    root = undefined;
+    document.body.innerHTML = '';
+    sent.length = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/motion-api/tracking')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { events?: typeof sent };
+        if (Array.isArray(body.events)) sent.push(...body.events);
+        return Response.json({ ok: true });
+      }
+      if (/\/settings\/account(\?|$)/.test(String(url))) return Response.json({ state: 'signed-in', plan: 'free' });
+      return Response.json({ providers: [{ ...account, configured: true }], models: [], defaults: {} });
+    }));
+    await mount('account');
+    await flushTrackingV2();
+    expect(document.querySelector('[data-guide="upgrade"]')).toBeNull();
+  } finally {
+    resetTrackingV2ForTests();
+    sessionStorage.clear();
+  }
 });

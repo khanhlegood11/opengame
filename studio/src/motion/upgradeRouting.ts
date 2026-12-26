@@ -3,19 +3,18 @@ import { campaignPlansAttribution, pricingLinkTargetProps, type CampaignEntrySou
 import { gatewayRequest } from './gatewayClient';
 import { UPGRADE_PLANS_OPENED_EVENT, getMotionSignedIn, setMotionSignedIn, type UpgradePlansOpenedDetail } from './trackingContext';
 import { notifyProvidersChanged } from './useProviderDirectory';
-import { clearUpgradeIntent, saveUpgradeIntent } from './upgradeIntent';
-import { openExternalUrl } from '../utils/platformHost';
+import { clearUpgradeIntent, saveUpgradeIntent, type UpgradeIntentAttribution } from './upgradeIntent';
+import { buildCloudSubscriptionUrl } from './accountOffer';
+import { getCachedCloudDisklessMode, isCloudDisklessModeProbePending, resolvePendingCloudDisklessMode } from '../utils/cloudRuntime';
+import { isDesktopApp, openExternalUrl } from '../utils/platformHost';
 import type { AccountSummary } from '../../../shared/provider-directory';
-import type { EntitlementHookId } from '../../../tracking/events.ts';
-import type { MonetizationModality } from '../../../shared/product-identity';
+import { publicUrl } from '../utils/publicBase';
 
 /**
- * Where an upgrade click lands, reported as `destination` on the click. `sign_in` is a guest whose click started the
- * local sign-in; the console plans dialog opens by itself once that sign-in finishes.
+ * Where an upgrade click lands, reported as `destination` on the click. `sign_in` is a guest whose click started a
+ * sign-in (locally, or through the cloud handoff); the console plans page opens by itself once that sign-in finishes.
  */
 export type UpgradeDestination = 'amr_plans' | 'landing_pricing' | 'sign_in';
-
-type PlansAttribution = { hookId: EntitlementHookId; entryId: string; studioId?: string; modality?: MonetizationModality; gameId?: string; templateId?: string };
 
 const SIGN_IN_POLL_MS = 1500;
 // Longer than the connector keeps a browser authorization open, so the account's own end state stops the wait.
@@ -31,11 +30,64 @@ export function upgradeDestination(): UpgradeDestination {
 }
 
 /**
+ * Cloud builds have no local account service, so `/auth/upgrade-handoff` owns both halves of an upgrade: a signed-in
+ * browser session gets a plans landing bound to that account, and a guest is sent through sign-in and comes back to the
+ * same landing (`requireAuth` is what makes the handoff sign a guest in).
+ *
+ * For guests in a top-level browser tab (`navigateSameTab: true`), we navigate the current tab directly so popup
+ * blockers can never degrade the flow to unbound public Pricing and the tab does not stay stuck in a stale guest state
+ * after sign-in + checkout returns via `studioReturnPage`. For signed-in editors we keep opening a new tab first to
+ * preserve in-flight workspace state, falling back to same-tab handoff only if the popup is blocked.
+ */
+async function openCloudPlansHandoff(
+  attribution: UpgradeIntentAttribution,
+  options: { navigateSameTab?: boolean } = {},
+): Promise<UpgradeDestination> {
+  const url = buildCloudSubscriptionUrl(
+    attribution,
+    undefined,
+    {
+      requireAuth: true,
+      ...(attribution.billing ? { billing: attribution.billing } : {}),
+      ...(attribution.recommendedPlan ? { recommendedPlan: attribution.recommendedPlan } : {}),
+      ...(attribution.billingCycle ? { billingCycle: attribution.billingCycle } : {}),
+    },
+  );
+  if (isDesktopApp()) {
+    await openExternalUrl(url);
+    return 'amr_plans';
+  }
+  const canNavigateSameTab = !pricingLinkTargetProps().target;
+  if (options.navigateSameTab && canNavigateSameTab) {
+    window.location.assign(publicUrl(url));
+    return 'sign_in';
+  }
+  const page = window.open(url, '_blank');
+  if (!page) {
+    if (canNavigateSameTab) {
+      window.location.assign(publicUrl(url));
+      return options.navigateSameTab ? 'sign_in' : 'amr_plans';
+    }
+    throw new Error('Popup blocked');
+  }
+  try {
+    page.opener = null;
+  } catch {
+    // Cross-origin / COOP windows can disallow mutating opener even though the tab opened.
+  }
+  return options.navigateSameTab ? 'sign_in' : 'amr_plans';
+}
+
+/**
  * Opens the console plans dialog for a signed-in account through the local service, the same way Settings › Upgrade
  * does: the system browser that holds the OpenDesign session, with a one-time account intent when available.
  * `hookId` becomes `od_entry_source`.
  */
-export async function openPlansDialogWith(attribution: PlansAttribution) {
+export async function openPlansDialogWith(attribution: UpgradeIntentAttribution) {
+  if (getCachedCloudDisklessMode() || await resolvePendingCloudDisklessMode()) {
+    await openCloudPlansHandoff(attribution);
+    return;
+  }
   const { url, opened } = await gatewayRequest<{ url: string; opened: boolean }>('settings/account/subscription', 'POST', attribution);
   if (opened) return;
   // Through the host (system browser in the desktop app, a new tab otherwise); never navigate the editor itself.
@@ -49,7 +101,11 @@ export async function openPlansDialogWith(attribution: PlansAttribution) {
  */
 async function openPricingFallback(pricingHref: string) {
   if (pricingLinkTargetProps().target) return openExternalUrl(pricingHref);
-  window.location.assign(pricingHref);
+  window.location.assign(publicUrl(pricingHref));
+}
+
+export function notifyUpgradePlansOpened(detail: UpgradePlansOpenedDetail) {
+  window.dispatchEvent(new CustomEvent<UpgradePlansOpenedDetail>(UPGRADE_PLANS_OPENED_EVENT, { detail }));
 }
 
 function announceAccount() {
@@ -58,7 +114,7 @@ function announceAccount() {
 }
 
 /** Waits for the browser sign-in this click started, then opens the plans dialog with the click's attribution. */
-async function openPlansAfterSignIn(run: number, attribution: PlansAttribution, pricingHref: string) {
+async function openPlansAfterSignIn(run: number, attribution: UpgradeIntentAttribution, pricingHref: string) {
   const deadline = Date.now() + SIGN_IN_TIMEOUT_MS;
   let reopened = false;
   while (run === pendingSignIn && Date.now() < deadline) {
@@ -75,9 +131,7 @@ async function openPlansAfterSignIn(run: number, attribution: PlansAttribution, 
       await openPlansDialogWith(attribution).catch(() => openPricingFallback(pricingHref)).catch(() => {});
       // The return from the sign-in page already spent the entry's checkout-return refresh. Arm it again only now
       // that the page is open, so a return to Studio before then cannot spend it a second time.
-      window.dispatchEvent(new CustomEvent<UpgradePlansOpenedDetail>(UPGRADE_PLANS_OPENED_EVENT, {
-        detail: { hookId: attribution.hookId, entryId: attribution.entryId, studioId: attribution.studioId },
-      }));
+      notifyUpgradePlansOpened({ hookId: attribution.hookId, entryId: attribution.entryId, studioId: attribution.studioId });
       return;
     }
     // Cancelled or failed: the header and Settings › Account show why. Nothing opens behind the visitor's back now,
@@ -99,7 +153,15 @@ async function openPlansAfterSignIn(run: number, attribution: PlansAttribution, 
  * with the click's attribution and opens the plans dialog once that sign-in finishes. Rejects when neither
  * could start, so the caller falls back to public Pricing.
  */
-async function signInThenOpenPlans(run: number, attribution: PlansAttribution, pricingHref: string): Promise<UpgradeDestination> {
+async function signInThenOpenPlans(run: number, attribution: UpgradeIntentAttribution, pricingHref: string): Promise<UpgradeDestination> {
+  // Cloud before the first await, so a known cloud shell opens the handoff inside the click gesture.
+  if (getCachedCloudDisklessMode()) return openCloudPlansHandoff(attribution, { navigateSameTab: true });
+  // Only a probe still in flight can change the answer, so a local click still starts its account read in this tick.
+  if (isCloudDisklessModeProbePending()) {
+    const cloud = await resolvePendingCloudDisklessMode();
+    if (run !== pendingSignIn) return 'sign_in';
+    if (cloud) return openCloudPlansHandoff(attribution, { navigateSameTab: true });
+  }
   let summary = await gatewayRequest<AccountSummary>('settings/account');
   if (summary.state !== 'signed-in') {
     if (run !== pendingSignIn) return 'sign_in';
@@ -125,17 +187,21 @@ async function signInThenOpenPlans(run: number, attribution: PlansAttribution, p
  * Click handler step for an upgrade link whose `href` is the Pricing page. It cancels the Pricing navigation and sends
  * the click to the console plans dialog, so nobody picks a plan on Pricing and has to sign in or subscribe again there.
  * Signed in, the dialog opens at once. A guest, or an account not known yet, signs in first (the browser sign-in the
- * header uses) and the dialog opens as soon as that finishes. Public Pricing stays the fallback whenever the local
- * service cannot do either. Call it after the link's `href` is final for this click. `report` receives where the click
- * actually landed, once the request settles: `amr_plans`, `sign_in` (sign-in started, plans follow), or
- * `landing_pricing` when it fell back to Pricing.
+ * header uses) and the dialog opens as soon as that finishes. Cloud builds have no local account service, so there the
+ * same click opens the same-origin upgrade handoff instead, which signs a guest in and lands the plans page itself.
+ * Public Pricing stays the fallback whenever neither can start. Call it after the link's `href` is final for this click.
+ * `report` receives where the click actually landed, once the request settles: `amr_plans`, `sign_in` (sign-in started,
+ * plans follow), or `landing_pricing` when it fell back to Pricing.
  */
 export function routeUpgradeClick(
   event: MouseEvent<HTMLAnchorElement>,
   source: CampaignEntrySource,
   entryId: string,
   options: {
-    context?: Pick<CampaignPricingContext, 'studioId' | 'modality' | 'gameId' | 'templateId'>;
+    context?: Pick<
+      CampaignPricingContext,
+      'studioId' | 'modality' | 'gameId' | 'templateId' | 'hubId' | 'skillId' | 'subGate' | 'placementId' | 'campaignId' | 'hookId' | 'recommendedPlan' | 'billingCycle'
+    >;
     /** The entry's own sign-in state when it knows it (a card shown only to signed-in accounts); otherwise the app's. */
     signedIn?: boolean;
     report?: (destination: UpgradeDestination) => void;

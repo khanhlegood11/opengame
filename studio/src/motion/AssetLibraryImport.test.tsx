@@ -47,7 +47,7 @@ beforeEach(() => {
   files = [...original]; treeFailure = false; pendingImport = undefined; pendingTree = undefined;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
     if (String(url).endsWith('manifest.jsonl')) return new Response('', { status: 404 });
-    if (String(url) === '/api/projects/project-b') return Response.json({ files: ['assets/other.png'], compositions: [] });
+    if (new URL(String(url), 'http://studio.test').pathname === '/api/projects/project-b') return Response.json({ files: ['assets/other.png'], compositions: [] });
     if (treeFailure) throw new Error('Offline');
     if (pendingTree) await pendingTree.promise;
     return Response.json({ files: [...files], compositions: [] });
@@ -74,10 +74,10 @@ it('refreshes My assets, clears hiding filters and reveals the pinned import wit
   });
   expect(listing().textContent).not.toContain('original.png');
   await choose();
-  await click('Version'); await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent?.includes('V1'))!.click());
+  await click('Version'); await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(el => el.textContent?.includes('V1'))!.click());
   await click('Import selected version');
   expect(calls()).toEqual([expect.objectContaining({ projectId: 'project-a', assetId: 'image', versionId: 'v1', requestId: expect.any(String) })]);
-  expect(document.querySelector('.om-settings-dialog')).toBeNull();
+  expect(document.querySelector('[data-slot="modal-panel"]')).toBeNull();
   expect(input.value).toBe('');
   expect(listing().textContent).toContain('pinned-image.png');
   expect(listing().textContent!.indexOf('pinned-image.png')).toBeLessThan(listing().textContent!.indexOf('original.png'));
@@ -91,17 +91,17 @@ it('keeps the dialog busy until the refreshed listing arrives and prevents dupli
   expect(calls()).toHaveLength(1); expect(button('Importing…').disabled).toBe(true);
   pendingTree = deferred<void>();
   await act(async () => pendingImport!.resolve()); await flush();
-  expect(document.querySelector('.om-settings-dialog')).not.toBeNull();
+  expect(document.querySelector('[data-slot="modal-panel"]')).not.toBeNull();
   expect(document.querySelector('[role="status"]')).toBeNull();
   await act(async () => pendingTree!.resolve()); await flush();
   expect(listing().textContent).toContain('pinned-image.png');
-  expect(document.querySelector('.om-settings-dialog')).toBeNull();
+  expect(document.querySelector('[data-slot="modal-panel"]')).toBeNull();
 });
 
 it('retries a failed list refresh without copying the asset again or showing premature success', async () => {
   await render(); await choose(); treeFailure = true;
   await click('Import selected version');
-  expect(document.querySelector('.om-settings-dialog')).not.toBeNull();
+  expect(document.querySelector('[data-slot="modal-panel"]')).not.toBeNull();
   expect(document.body.textContent).toContain('My assets could not refresh');
   expect(listing().textContent).not.toContain('pinned-image.png');
   treeFailure = false;
@@ -126,7 +126,7 @@ it('keeps a definite import failure retryable with a fresh request', async () =>
   vi.mocked(assetRequest).mockResolvedValueOnce({ projectId: 'project-a', status: 'failed', items: [{ itemId: 'library-image-v2', status: 'failed', error: 'Import failed' }] });
   await click('Import selected version');
   expect(document.body.textContent).toContain('Import failed');
-  expect(document.querySelector('.om-settings-dialog')).not.toBeNull();
+  expect(document.querySelector('[data-slot="modal-panel"]')).not.toBeNull();
   await click('Import selected version');
   expect(calls()[1].requestId).not.toBe(calls()[0].requestId);
   expect(listing().textContent).toContain('pinned-image.png');
@@ -148,4 +148,52 @@ it('does not apply a late import result or success notification to another proje
   expect(listing().textContent).toContain('other.png');
   expect(listing().textContent).not.toContain('pinned-image.png');
   expect(document.querySelector('[role="status"]')).toBeNull();
+});
+
+it('accepts cloud zero-copy library import responses with status "imported" and both itemId formats', async () => {
+  await render(); await choose();
+  vi.mocked(assetRequest).mockResolvedValueOnce({
+    projectId: 'project-a',
+    status: 'completed',
+    items: [{ itemId: `library-${asset.id}-v2`, status: 'imported', kind: 'library_asset', assetId: asset.id, versionId: 'v2', path: imported }],
+  });
+  files = [...original, imported];
+  await click('Import selected version');
+  expect(document.querySelector('[data-slot="modal-panel"]')).toBeNull();
+  expect(listing().textContent).toContain('pinned-image.png');
+  expect(document.querySelector('[role="status"]')?.textContent).toContain('Asset imported.');
+
+  // Rolling-deploy compatibility: older cloud APIs may emit bare assetId as itemId.
+  files = [...original];
+  await render(); await choose();
+  vi.mocked(assetRequest).mockResolvedValueOnce({
+    projectId: 'project-a',
+    status: 'completed',
+    items: [{ itemId: asset.id, status: 'imported', kind: 'library_asset', assetId: asset.id, versionId: 'v2', path: imported }],
+  });
+  files = [...original, imported];
+  await click('Import selected version');
+  expect(document.querySelector('[data-slot="modal-panel"]')).toBeNull();
+  expect(listing().textContent).toContain('pinned-image.png');
+});
+
+it('extracts structured cloud item error messages without turning them into [object Object]', async () => {
+  await render(); await choose();
+  vi.mocked(assetRequest).mockResolvedValueOnce({
+    projectId: 'project-a',
+    status: 'failed',
+    items: [{
+      itemId: `library-${asset.id}-v2`,
+      status: 'failed',
+      kind: 'library_asset',
+      error: { code: 'ASSET_NOT_FOUND', message: 'Required file not found.' },
+    }],
+  });
+  await click('Import selected version');
+  expect(document.body.textContent).toContain('Required file not found.');
+  expect(document.body.textContent).not.toContain('[object Object]');
+  expect(document.querySelector('[data-slot="modal-panel"]')).not.toBeNull();
+  await click('Import selected version');
+  expect(calls()[1].requestId).not.toBe(calls()[0].requestId);
+  expect(listing().textContent).toContain('pinned-image.png');
 });

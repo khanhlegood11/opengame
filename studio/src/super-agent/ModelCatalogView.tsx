@@ -1,13 +1,22 @@
+import { useStudioPortalContainer } from '../components/ui/PortalContainer';
 import { useEffect, useRef, useState } from 'react';
+import type { gamePropPalettes } from '../../../shared/game-prop-palettes';
+import { Select } from '../components/ui/Select';
+import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Skeleton } from '../components/ui/Skeleton';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
+import { newTrackingId } from '../motion/reporting';
+import { trackV2ElementClicked, trackV2SearchFinished } from '../motion/trackingV2';
 import { motionApi } from '../motion/useWorkspace';
-import { catalogDownloadPrompt, type CatalogModel } from '../../../shared/model-catalog';
+import { catalogDownloadPrompt, catalogUseInGamePrompt, type CatalogDimension, type CatalogModel } from '../../../shared/model-catalog';
+import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import './modelCatalog.css';
+
+export type { CatalogDimension };
 
 const modelQueries = [
   ['Built-in Kits', 'opengame-kits'],
@@ -15,16 +24,33 @@ const modelQueries = [
   ['Buildings', 'building'], ['Furniture', 'furniture'], ['Vehicles', 'vehicle'], ['Props', 'crate'], ['Animation', 'animation'],
 ] as const;
 
+const paletteLabels = { original: 'Original', glacier: 'Glacier', ember: 'Ember' } satisfies Record<keyof typeof gamePropPalettes, string>;
+
 const spriteQueries = [
   ['Character sprites', 'character'], ['Animation frames', 'sprite animation'], ['Visual effects', 'explosion'],
   ['Tilesets', 'tileset'], ['UI icons', 'icon'], ['Backgrounds', 'background'],
 ] as const;
 
-export type CatalogDimension = '2d' | '3d';
+const textureQueries = [
+  ['Brick', 'brick'], ['Grass', 'grass'], ['Wood', 'wood'], ['Stone', 'stone'],
+  ['Metal', 'metal'], ['Sand', 'sand'], ['Asphalt', 'asphalt'], ['Snow ground', 'snow'],
+] as const;
+
+const audioQueries = [
+  ['UI sounds', 'ui'], ['Impacts', 'impact'], ['Arcade', 'digital'], ['Sci-Fi', 'sci-fi'],
+  ['RPG', 'rpg'], ['Casino', 'casino'], ['Jingles', 'jingles'],
+] as const;
+
+const dimensionTabs: readonly [CatalogDimension, string][] = [
+  ['2d', '2D'],
+  ['3d', '3D'],
+  ['texture', 'Textures'],
+  ['audio', 'Audio'],
+];
 
 const providersByHost: Record<string, string> = {
   '3dassets.dev': '3DAssets.dev', 'polyfork.dev': 'PolyFork', 'grab3d.com': 'Grab3D',
-  'polyhaven.com': 'Poly Haven', 'blenderkit.com': 'BlenderKit', 'blendkit.com': 'BlenderKit',
+  'polyhaven.com': 'Poly Haven', 'ambientcg.com': 'ambientCG', 'blenderkit.com': 'BlenderKit', 'blendkit.com': 'BlenderKit',
   'commons.wikimedia.org': 'Wikimedia Commons', 'opengameart.org': 'OpenGameArt',
   'app.gazebosim.org': 'Gazebo Fuel', 'kenney.nl': 'Kenney', 'itch.io': 'itch.io',
 };
@@ -42,8 +68,14 @@ function providerName(model: CatalogModel) {
   return source && providersByHost[source.hostname.replace(/^www\./, '')] || model.provider;
 }
 
-function ModelThumbnail({ model, preview }: { model: CatalogModel; preview: boolean }) {
+function ModelThumbnail({ model, preview, audioPlaying, onToggleAudio }: {
+  model: CatalogModel;
+  preview: boolean;
+  audioPlaying?: boolean;
+  onToggleAudio?: () => void;
+}) {
   const { t } = useI18n();
+  const portalContainer = useStudioPortalContainer();
   const [imageState, setImageState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const ready = imageState === 'ready';
   return <div className="om-model-thumbnail motion-asset-stage">
@@ -55,11 +87,16 @@ function ModelThumbnail({ model, preview }: { model: CatalogModel; preview: bool
         catch { setImageState('failed'); }
       }} onError={() => setImageState('failed')} />
     </> : <span className="om-model-image-fallback"><RemixIcon name="stack-line" size={24} />{t('Preview unavailable')}</span>}
-    {preview && ready && <Dialog.Root>
+    {model.audioPreviewUrl && onToggleAudio && <Button type="button" variant="secondary" size="sm" className="om-model-preview-button"
+      aria-pressed={Boolean(audioPlaying)} onClick={onToggleAudio}>
+      <RemixIcon name={audioPlaying ? 'pause-fill' : 'play-fill'} size={13} />
+      {audioPlaying ? t('Pause') : t('Listen')}
+    </Button>}
+    {preview && !model.audioPreviewUrl && ready && <Dialog.Root>
       <Dialog.Trigger render={<Button variant="secondary" size="sm" className="om-model-preview-button" />}>
         {t('Preview image')}
       </Dialog.Trigger>
-      <Dialog.Portal>
+      <Dialog.Portal container={portalContainer}>
         <Dialog.Backdrop className="om-sa-lightbox-backdrop" />
         <Dialog.Popup className="om-sa-lightbox-popup">
           <div className="om-sa-lightbox-head">
@@ -97,7 +134,7 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
   onDimension: (dimension: CatalogDimension) => void;
   onQuery: (query: string) => void;
   reloadKey: number;
-  acquire: (id: string) => Promise<void>;
+  acquire: (id: string) => Promise<{ filePath?: string } | void>;
   notify?: Notify;
 }) {
   const { t, locale } = useI18n();
@@ -111,8 +148,69 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
   const [appendCount, setAppendCount] = useState(0);
   const [adding, setAdding] = useState<string | null>(null);
   const [failedImports, setFailedImports] = useState<Set<string>>(() => new Set());
+  const [games, setGames] = useState<{ id: string; title: string }[]>([]);
+  const [gameId, setGameId] = useState(':workspace');
+  const [palette, setPalette] = useState('original');
+  const hasHostedProps = useCloudDisklessMode() && Array.isArray(results) && results.some(model => model.provider === 'opengame-kits');
+  useEffect(() => {
+    if (!hasHostedProps) return;
+    const controller = new AbortController();
+    void motionApi<{ games: { id: string; title: string; source: string; shelfProjectId?: string }[] }>('/games', { signal: controller.signal })
+      .then(({ games }) => {
+        if (!controller.signal.aborted) setGames(games.filter(game => game.source === 'mine' && game.shelfProjectId));
+      })
+      .catch(() => { if (!controller.signal.aborted) notify?.(t('Could not load games'), 'error'); });
+    return () => controller.abort();
+  }, [hasHostedProps]);
+  const targetGame = games.find(game => game.id === gameId);
+  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const stopAudio = () => {
+    const el = audioRef.current;
+    audioRef.current = null;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    setPlayingAudioId(null);
+  };
+  useEffect(() => stopAudio, [dimension, query]);
+  const toggleAudio = (model: CatalogModel) => {
+    if (!model.audioPreviewUrl) return;
+    if (playingAudioId === model.id) {
+      stopAudio();
+      return;
+    }
+    stopAudio();
+    trackV2ElementClicked(
+      {
+        page: 'studio',
+        area: 'free_asset_library',
+        element: 'preview_audio',
+        option_value: sanitizeSnakeEnum(model.provider),
+      },
+      { studio: 'game', workType: 'game' },
+    );
+    const el = new Audio(model.audioPreviewUrl);
+    audioRef.current = el;
+    setPlayingAudioId(model.id);
+    el.addEventListener('ended', () => { if (audioRef.current === el) setPlayingAudioId(null); });
+    el.addEventListener('error', () => {
+      if (audioRef.current !== el) return;
+      audioRef.current = null;
+      setPlayingAudioId(null);
+      notify?.(t('Could not play audio preview'), 'error');
+    });
+    void el.play().catch(() => {
+      if (audioRef.current !== el) return;
+      audioRef.current = null;
+      setPlayingAudioId(null);
+      notify?.(t('Could not play audio preview'), 'error');
+    });
+  };
   const is2d = dimension === '2d';
-  const browseQueries = is2d ? spriteQueries : modelQueries;
+  const browseQueries = dimension === '2d' ? spriteQueries : dimension === 'texture' ? textureQueries : dimension === 'audio' ? audioQueries : modelQueries;
   useEffect(() => {
     const controller = new AbortController();
     const cards = new Map<string, CatalogModel>();
@@ -137,7 +235,11 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
           setAppendCount(columns + (columns - occupied % columns) % columns);
         }, 120);
       }
-      const path = `/model-catalog/search?q=${encodeURIComponent(query)}${is2d ? '&dimension=2d' : ''}`;
+      const dimParam = dimension === '3d' ? '' : `&dimension=${dimension}`;
+      const localizedSearch = Boolean(query) || dimension === 'texture' || dimension === 'audio';
+      const localeParam = localizedSearch && locale && locale !== 'en' ? `&locale=${encodeURIComponent(locale)}` : '';
+      const path = `/model-catalog/search?q=${encodeURIComponent(query)}${dimParam}${localeParam}`;
+      const startedAt = Date.now();
       try {
         const page = await motionApi<{ models: CatalogModel[]; nextCursor?: string | null }>(path + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''), { signal: controller.signal });
         if (controller.signal.aborted) return;
@@ -147,6 +249,20 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
         cursor = page.nextCursor && !consumed.has(page.nextCursor) ? page.nextCursor : null;
         setResults([...cards.values()]);
         setMore(!cursor ? 'end' : cards.size > before ? 'ready' : 'manual');
+        const trimmedQuery = query.trim();
+        if (first && trimmedQuery) {
+          trackV2SearchFinished(
+            {
+              search_id: newTrackingId(),
+              search_scope: 'asset',
+              query_text: trimmedQuery,
+              result_count: cards.size,
+              filter_category: 'all',
+              duration_ms: Math.max(0, Date.now() - startedAt),
+            },
+            { studio: 'game', workType: 'game' },
+          );
+        }
       } catch (error) {
         if (controller.signal.aborted) return;
         if (first) setResults('failed');
@@ -163,7 +279,7 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
     loadMore.current = () => { void load(); };
     void load(true);
     return () => { controller.abort(); clearTimeout(placeholderTimer); };
-  }, [query, is2d, attempt, reloadKey]);
+  }, [query, dimension, locale, attempt, reloadKey]);
 
   useEffect(() => {
     const target = sentinel.current;
@@ -208,14 +324,29 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
     else onQuery(next);
   }
 
-  async function add(id: string) {
-    setAdding(id);
-    try { await acquire(id); }
+  async function add(model: CatalogModel) {
+    setAdding(model.id);
+    let acquired: { filePath?: string } | void;
+    try {
+      if (hasHostedProps && targetGame && model.id.startsWith('opengame-kits:')) {
+        await motionApi('/model-catalog/import', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ gameId: targetGame.id, catalogId: model.id, palette }),
+        });
+        notify?.(t('Added to {game}', { game: targetGame.title }), 'info');
+        return;
+      }
+      acquired = await acquire(model.id);
+    }
     catch {
-      setFailedImports(ids => new Set(ids).add(id));
+      setFailedImports(ids => new Set(ids).add(model.id));
       notify?.(t('Could not add asset'), 'error');
+      return;
     }
     finally { setAdding(null); }
+    if (conversationId) {
+      onAskAgent?.(conversationId, catalogUseInGamePrompt(model, { filePath: acquired?.filePath, locale }));
+    }
   }
 
   const category = browseQueries.find(([, term]) => query === term);
@@ -228,13 +359,22 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
       </div>
     </header>
     <div className="om-segmented om-model-dimensions" role="group" aria-label={t('Asset dimension')}>
-      {(['2d', '3d'] as const).map(value => <Button key={value} variant="plain" className="om-nav-item"
+      {dimensionTabs.map(([value, label]) => <Button key={value} variant="plain" className="om-nav-item"
         aria-pressed={dimension === value} onClick={() => {
           if (value === dimension) return;
+          trackV2ElementClicked(
+            {
+              page: 'studio',
+              area: 'free_asset_library',
+              element: 'filter',
+              option_value: sanitizeSnakeEnum(value),
+            },
+            { studio: 'game', workType: 'game' },
+          );
           setDraft('');
           setResults('loading');
           onDimension(value);
-        }}>{value.toUpperCase()}</Button>)}
+        }}>{value === '2d' || value === '3d' ? label : t(label)}</Button>)}
     </div>
     <form className="om-control-row" onSubmit={event => {
       event.preventDefault();
@@ -247,16 +387,46 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
       <Button type="submit" variant="primary" size="lg" className="shrink-0">{t('Search')}</Button>
     </form>
     <div className="om-model-categories" role="group" aria-label={t('Browse by category')}>
-      <Button type="button" variant="plain" className="om-button om-filter-pill" aria-pressed={!query} onClick={() => search('')}>{t('Discover')}</Button>
+      <Button type="button" variant="plain" className="om-button om-filter-pill" aria-pressed={!query} onClick={() => {
+        trackV2ElementClicked(
+          {
+            page: 'studio',
+            area: 'free_asset_library',
+            element: 'category_select',
+            option_value: 'discover',
+          },
+          { studio: 'game', workType: 'game' },
+        );
+        search('');
+      }}>{t('Discover')}</Button>
       {browseQueries.map(([label, term]) => <Button key={term} type="button" variant="plain" className="om-button om-filter-pill"
-        aria-pressed={query === term} onClick={() => search(term)}>{t(label)}</Button>)}
+        aria-pressed={query === term} onClick={() => {
+          trackV2ElementClicked(
+            {
+              page: 'studio',
+              area: 'free_asset_library',
+              element: 'category_select',
+              option_value: sanitizeSnakeEnum(term),
+            },
+            { studio: 'game', workType: 'game' },
+          );
+          search(term);
+        }}>{t(label)}</Button>)}
     </div>
-    <h3 className="om-model-shelf-title">{category ? t(category[0]) : query ? t('Results for “{query}”', { query }) : is2d ? t('Featured assets') : t('Featured models')}</h3>
+    <h3 className="om-model-shelf-title">{category ? t(category[0]) : query ? t('Results for “{query}”', { query }) : dimension === 'texture' ? t('Featured textures') : dimension === 'audio' ? t('Featured audio') : is2d ? t('Featured assets') : t('Featured models')}</h3>
+    {hasHostedProps && games.length > 0 && <div className="om-control-row">
+      <Select label={t('Add built-in props to')} value={targetGame?.id ?? ':workspace'} onCommit={setGameId}
+        options={[{ value: ':workspace', label: t('Workspace') }, ...games.map(game => ({ value: game.id, label: game.title }))]} />
+      {targetGame && <Select label={t('Palette')} value={palette} onCommit={setPalette}
+        options={Object.entries(paletteLabels).map(([value, label]) => ({ value, label: t(label) }))} />}
+    </div>}
     <span className="sr-only" role="status">{(results === 'loading' || more === 'loading') && t('Loading…')}</span>
     {results === 'failed' ? <div role="status">{t('Could not load assets')} <Button type="button" variant="ghost" onClick={() => setAttempt(value => value + 1)}>{t('Retry')}</Button></div>
       : Array.isArray(results) && !results.length && more === 'end' ? <p role="status">{t('No assets found')}</p>
-      : <ul ref={grid} className="om-model-grid" data-discovery={!query || undefined} aria-busy={results === 'loading' || more === 'loading'}>{Array.isArray(results) && results.map(model => <li key={model.id}>
-        <ModelThumbnail key={model.thumbnailUrl} model={model} preview={is2d || model.provider === 'opengame-kits'} />
+      : <ul ref={grid} className="om-model-grid" data-discovery={!query || undefined} aria-busy={results === 'loading' || more === 'loading'}>{Array.isArray(results) && results.map((model, index) => <li key={model.id}>
+        <ModelThumbnail key={model.thumbnailUrl} model={model} preview={is2d || dimension === 'texture' || model.provider === 'opengame-kits'}
+          audioPlaying={playingAudioId === model.id}
+          onToggleAudio={model.audioPreviewUrl ? () => toggleAudio(model) : undefined} />
         <div className="om-model-details">
         <strong>{model.title}</strong>
         <div className="om-model-credit">
@@ -265,17 +435,52 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
           {' · '}{model.license || t('License not specified')}
         </div>
         <div className="om-model-actions">
-          {model.downloadable && <Button type="button" size="sm" variant="ghost" loading={adding === model.id} disabled={adding !== null} onClick={() => void add(model.id)}>{t('Add to workspace')}</Button>}
-          {(!model.downloadable || failedImports.has(model.id)) && <Button type="button" variant="ghost" size="sm" disabled={!conversationId || !onAskAgent}
+          {model.downloadable && <Button type="button" size="sm" variant="ghost" loading={adding === model.id} disabled={adding !== null} onClick={() => {
+            trackV2ElementClicked(
+              {
+                page: 'studio',
+                area: 'free_asset_library',
+                element: 'add_to_game',
+                position: index + 1,
+                option_value: sanitizeSnakeEnum(dimension),
+              },
+              { studio: 'game', workType: 'game' },
+            );
+            void add(model);
+          }}>{t(model.provider === 'opengame-kits' && targetGame ? 'Add to game' : 'Add to workspace')}</Button>}
+          {(model.provider !== 'opengame-kits' && (!model.downloadable || failedImports.has(model.id))) && <Button type="button" variant="ghost" size="sm" disabled={!conversationId || !onAskAgent}
             onClick={() => {
-              if (conversationId) onAskAgent?.(conversationId, catalogDownloadPrompt({ ...model, sourceUrl: officialPage(model)?.href }, { dimension, conversationId, locale }));
-            }}>{t('Ask Agent to download')}</Button>}
+              trackV2ElementClicked(
+                {
+                  page: 'studio',
+                  area: 'free_asset_library',
+                  element: 'use_in_chat',
+                  position: index + 1,
+                  option_value: sanitizeSnakeEnum(dimension),
+                },
+                { studio: 'game', workType: 'game' },
+              );
+              if (conversationId) onAskAgent?.(conversationId, catalogDownloadPrompt({ ...model, sourceUrl: officialPage(model) ? model.sourceUrl : undefined }, { dimension, conversationId, locale }));
+            }}>{t('Use in chat')}</Button>}
         </div>
         </div>
       </li>)}<CatalogPlaceholders count={results === 'loading' ? 6 : appendCount} /></ul>}
     {Array.isArray(results) && more !== 'end' && <div ref={sentinel} className="om-control-row">
       {more === 'failed' && <span role="status">{t('Could not load assets')}</span>}
-      <Button type="button" variant="ghost" aria-disabled={more === 'loading'} onClick={() => { if (more !== 'loading') loadMore.current(); }}>
+      <Button type="button" variant="ghost" aria-disabled={more === 'loading'} onClick={() => {
+        if (more !== 'loading') {
+          trackV2ElementClicked(
+            {
+              page: 'studio',
+              area: 'free_asset_library',
+              element: 'load_more',
+              option_value: sanitizeSnakeEnum(dimension),
+            },
+            { studio: 'game', workType: 'game' },
+          );
+          loadMore.current();
+        }
+      }}>
         {more === 'failed' ? t('Retry') : t('Load more')}
       </Button>
     </div>}

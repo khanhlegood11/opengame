@@ -8,12 +8,13 @@ import puppeteer from 'puppeteer-core';
 import { Client } from './shared-editor-client.mjs';
 import { closeFixtureEditor } from './fixtures.ts';
 import { assertCampaignLaunchModalAbsent, suppressCampaignLaunchModal } from './fixtures/campaign-modal.ts';
+import { openMcpHandbook } from './fixtures/mcp-handbook.ts';
 import { configureNativeEnvironment } from '../scripts/npm-runtime.mjs';
 import { pluginRoot } from '../hyperframes.ts';
 
 const out = process.argv[2]; assert(out && path.isAbsolute(out), 'Pass an absolute evidence directory');
 await mkdir(out, { recursive: true });
-process.env.OPENMOTION_TELEMETRY = '0';
+process.env.APP_TELEMETRY = '0';
 await configureNativeEnvironment(pluginRoot);
 const data = await mkdtemp(path.join(tmpdir(), 'openmotion-platform-export-'));
 const client = new Client(data);
@@ -208,6 +209,7 @@ try {
     await writeFile(path.join(out, 'copied-instruction.txt'), instruction);
     check(`export choices, fixed actions, scrolling and clipboard toast: ${theme}, ${width}px`, { bounds, feedback, scrolled });
     await clickText('Connection help'); await page.waitForSelector('#mcp-title');
+    await openMcpHandbook(page);
     const card = await page.$('.om-mcp-capability-grid article.om-mcp-feature[data-mcp-scenario="platform-export"]');
     assert((await card.evaluate(el => el.textContent)).includes('Prepare a platform version'));
     await card.$eval('button', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
@@ -220,6 +222,17 @@ try {
     await page.screenshot({ path: path.join(out, `${theme}-${width}-handbook.png`) });
     await page.removeScriptToEvaluateOnNewDocument(script.identifier);
   }
+  await page.setViewport({ width: 1440, height: 900 });
+  await page.goto(preview.previewUrl, { waitUntil: 'domcontentloaded' });
+  await waitForPreview(); await settle();
+  await page.click('[aria-label="Collapse sidebar"]');
+  await page.waitForSelector('.om-app-collapsed-bar[data-sidebar-collapsed="true"]', { visible: true });
+  await openExport();
+  check('Export opens from the desktop editor with the sidebar collapsed');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-testid=export-dialog]', { hidden: true });
+  await page.click('.om-app-collapsed-bar [aria-label="Open sidebar"]');
+
   // Loading, error recovery and manual-copy fallback in the real opened popup.
   for (const theme of ['light', 'dark']) {
   await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: theme }]);

@@ -1,5 +1,7 @@
+import { MAX_SUPER_AGENT_TOKEN_COUNT, normalizeSuperAgentUsage, sanitizeSuperAgentTokenCount } from './super-agent-usage.ts';
 import { AGENT_RUNTIMES_API, BRIDGE_SCRIPT_VERSION } from '../shared/agent-runtimes.ts';
 import { localAgents } from '../shared/local-agents.ts';
+import { RuntimeEnv } from '../shared/runtime-env.ts';
 import {
   BLOCKED_EXTERNAL_CLI_PATTERNS,
   BLOCKED_SENSITIVE_PATH_PATTERNS,
@@ -131,11 +133,16 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+const MAX_SUPER_AGENT_TOKEN_COUNT = ${MAX_SUPER_AGENT_TOKEN_COUNT};
+const sanitizeSuperAgentTokenCount = ${sanitizeSuperAgentTokenCount.toString()};
+const normalizeSuperAgentUsage = ${normalizeSuperAgentUsage.toString()};
+
 const BRIDGE_VERSION = ${JSON.stringify(version)};
 const API_PREFIX = ${JSON.stringify(AGENT_RUNTIMES_API)};
 const DEFAULT_SERVER_URL = ${JSON.stringify(defaultServerUrl)};
 const LOCAL_AGENTS = ${embeddedAgents};
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const BRIDGE_ENV = ${JSON.stringify({ server: RuntimeEnv.nameOf('bridgeServer'), token: RuntimeEnv.nameOf('bridgeToken'), runId: RuntimeEnv.nameOf('bridgeRunId'), tools: RuntimeEnv.nameOf('bridgeToolsB64') })};
 
 const PRESERVED_TOP_LEVEL_KEYS = new Set(${embeddedPreservedCodexKeys});
 const ISOLATED_CODEX_FEATURES_BLOCK = ${embeddedCodexFeatures};
@@ -1219,10 +1226,10 @@ async function consumeSse(stream, onFrame) {
 }
 
 async function runMcpRelay() {
-  const serverUrl = process.env.OM_BRIDGE_SERVER || '';
-  const token = process.env.OM_BRIDGE_TOKEN || '';
-  const runId = process.env.OM_BRIDGE_RUN_ID || '';
-  const tools = JSON.parse(Buffer.from(process.env.OM_BRIDGE_TOOLS_B64 || 'W10=', 'base64').toString('utf8'));
+  const serverUrl = process.env[BRIDGE_ENV.server] || '';
+  const token = process.env[BRIDGE_ENV.token] || '';
+  const runId = process.env[BRIDGE_ENV.runId] || '';
+  const tools = JSON.parse(Buffer.from(process.env[BRIDGE_ENV.tools] || 'W10=', 'base64').toString('utf8'));
   const reply = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of rl) {
@@ -1236,7 +1243,7 @@ async function runMcpRelay() {
     } else if (msg.method === 'tools/list') {
       reply({ jsonrpc: '2.0', id: msg.id, result: { tools: tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) } });
     } else if (msg.method === 'tools/call') {
-      const toolName = String(msg.params?.name || '').replace(/^mcp__openmotion__/, '');
+      const toolName = String(msg.params?.name || '').replace(/^mcp_+(?:openmotion|opengame|opendesign)_+/, '');
       const toolArgs = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
       try {
         const res = await fetch(\`\${serverUrl}\${API_PREFIX}/bridge/tool-call\`, {
@@ -1245,11 +1252,51 @@ async function runMcpRelay() {
           body: JSON.stringify({ runId, callId: String(msg.id), tool: toolName, arguments: toolArgs }),
         });
         const data = await res.json();
+        const verifyParams = toolArgs.params && typeof toolArgs.params === 'object' ? toolArgs.params : {};
+        const hasDesignVerifyOpts = toolArgs.viewports !== undefined || toolArgs.steps !== undefined || toolArgs.checkExportedPptx !== undefined || toolArgs.exportId !== undefined || verifyParams.viewports !== undefined || verifyParams.steps !== undefined || verifyParams.checkExportedPptx !== undefined || verifyParams.exportId !== undefined;
+        const isVisualVerify = (toolName === 'opendesign_verify' && ((toolArgs.studio === 'game' && toolArgs.verifier === 'playtest') || (toolArgs.studio === 'design' && (toolArgs.verifier === 'verify' || hasDesignVerifyOpts))))
+          || toolName === 'openmotion_game_playtest'
+          || toolName === 'openmotion_design_verify';
+        const toBridgeMcpContent = payload => {
+          if (payload && payload.error) return [{ type: 'text', text: String(payload.error) }];
+          const items = Array.isArray(payload && payload.contentItems) ? payload.contentItems : [];
+          if (!items.length) return [{ type: 'text', text: JSON.stringify((payload && payload.structuredContent) ?? {}) }];
+          const maxImages = isVisualVerify ? 1 : Infinity;
+          let imageCount = 0;
+          const blocks = [];
+          const dataUriRe = /^data:([a-z0-9.+-]+\\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\\s]+)$/i;
+          for (const item of items) {
+            if (!item || typeof item !== 'object') continue;
+            if (item.type === 'image' || item.type === 'inputImage') {
+              if (imageCount >= maxImages) continue;
+              if (typeof item.mimeType === 'string' && typeof item.data === 'string' && item.data.length > 0) {
+                blocks.push({ type: 'image', mimeType: item.mimeType, data: item.data });
+                imageCount++;
+              } else if (typeof item.imageUrl === 'string') {
+                const match = dataUriRe.exec(item.imageUrl.trim());
+                if (match) {
+                  blocks.push({ type: 'image', mimeType: match[1].toLowerCase(), data: match[2].replace(/\\s+/g, '') });
+                  imageCount++;
+                }
+              }
+            } else if (item.type === 'audio' || item.type === 'inputAudio') {
+              if (typeof item.mimeType === 'string' && typeof item.data === 'string' && item.data.length > 0) {
+                blocks.push({ type: 'audio', mimeType: item.mimeType, data: item.data });
+              } else if (typeof item.audioUrl === 'string') {
+                const match = dataUriRe.exec(item.audioUrl.trim());
+                if (match) blocks.push({ type: 'audio', mimeType: match[1].toLowerCase(), data: match[2].replace(/\\s+/g, '') });
+              }
+            } else if (typeof item.text === 'string') {
+              blocks.push({ type: 'text', text: item.text });
+            }
+          }
+          return blocks.length ? blocks : [{ type: 'text', text: JSON.stringify((payload && payload.structuredContent) ?? {}) }];
+        };
         reply({
           jsonrpc: '2.0',
           id: msg.id,
           result: {
-            content: [{ type: 'text', text: data.error || JSON.stringify(data.structuredContent ?? {}) }],
+            content: toBridgeMcpContent(data),
             ...(data.structuredContent !== undefined ? { structuredContent: data.structuredContent } : {}),
             ...(!res.ok || data.ok === false ? { isError: true } : {}),
           },
@@ -1581,17 +1628,11 @@ async function runMain() {
               } else if (method === 'thread/tokenUsage/updated' && (p.tokenUsage?.total || p.tokenUsage?.last)) {
                 const isCumulative = Boolean(p.tokenUsage?.total);
                 const t = p.tokenUsage.total ?? p.tokenUsage.last;
-                const usage = {
-                  ...(typeof t.inputTokens === 'number' ? { inputTokens: t.inputTokens } : {}),
-                  ...(typeof t.cachedInputTokens === 'number' ? { cachedInputTokens: t.cachedInputTokens } : {}),
-                  ...(typeof t.outputTokens === 'number' ? { outputTokens: t.outputTokens } : {}),
-                  ...(typeof t.reasoningOutputTokens === 'number'
-                    ? { reasoningOutputTokens: t.reasoningOutputTokens, thoughtTokens: t.reasoningOutputTokens }
-                    : {}),
-                  ...(typeof t.totalTokens === 'number' ? { totalTokens: t.totalTokens } : {}),
-                };
-                await sendEvent(dispatch.runId, { type: 'usage.update', usage, cumulative: isCumulative });
+                const usage = normalizeSuperAgentUsage(t);
+                if (usage) await sendEvent(dispatch.runId, { type: 'usage.update', usage, cumulative: isCumulative });
               } else if (method === 'turn/completed') {
+                const usage = normalizeSuperAgentUsage(p.turn?.usage);
+                if (usage) await sendEvent(dispatch.runId, { type: 'usage.update', usage });
                 await sendEvent(dispatch.runId, p.turn?.error?.message ? { type: 'turn.failed', error: String(p.turn.error.message) } : { type: 'turn.completed' });
                 rpc.close();
                 finish();
@@ -1627,7 +1668,7 @@ async function runMain() {
               command: process.execPath,
               args: [SCRIPT_PATH, '--mcp-relay'],
               cwd: workRoot,
-              env: { OM_BRIDGE_SERVER: serverUrl, OM_BRIDGE_TOKEN: token, OM_BRIDGE_RUN_ID: dispatch.runId, OM_BRIDGE_TOOLS_B64: toolsB64 },
+              env: { [BRIDGE_ENV.server]: serverUrl, [BRIDGE_ENV.token]: token, [BRIDGE_ENV.runId]: dispatch.runId, [BRIDGE_ENV.tools]: toolsB64 },
             },
           },
         }), { mode: 0o600 });
@@ -1640,6 +1681,7 @@ async function runMain() {
         ];
         const claudeInstructions = dispatch.claudeInstructions || dispatch.instructions || '';
         const { command: claudeCmd, stdinPrompt: claudeStdin } = await claudeCliInvocation(bin, baseCliArgs, claudeInstructions, dispatch.prompt);
+        let modelDurationMs;
         let msgId = randomUUID();
         const toolInputs = new Map();
         await new Promise((resolve, reject) => {
@@ -1688,8 +1730,11 @@ async function runMain() {
                       try { parsed = rawText ? JSON.parse(rawText) : {}; } catch {}
                       await sendEvent(dispatch.runId, { type: 'tool.finished', callId: String(block.tool_use_id), tool: rec.name, args: rec.args, ok: !block.is_error, output: parsed });
                     }
-                  } else if (ev.type === 'result' && ev.is_error) {
-                    throw new Error(typeof ev.result === 'string' ? ev.result : 'Claude turn failed');
+                  } else if (ev.type === 'result') {
+                    modelDurationMs = ev.duration_api_ms;
+                    const usage = normalizeSuperAgentUsage(ev.usage);
+                    if (usage) await sendEvent(dispatch.runId, { type: 'usage.update', usage });
+                    if (ev.is_error) throw new Error(typeof ev.result === 'string' ? ev.result : 'Claude turn failed');
                   }
                 }).catch(fail);
               } catch {}
@@ -1702,7 +1747,7 @@ async function runMain() {
           });
           child.stdin.end(claudeStdin);
         });
-        await sendEvent(dispatch.runId, { type: 'turn.completed' });
+        await sendEvent(dispatch.runId, { type: 'turn.completed', modelDurationMs });
         return;
       }
 

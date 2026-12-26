@@ -1,3 +1,4 @@
+import { runtimeEnv } from '../shared/runtime-env.ts';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, symlink } from 'node:fs/promises';
@@ -8,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { CommunityFeedLoader, CommunityStore, communityViewerId, parseCommunityFeed } from '../gateway/game-community.ts';
 import { gameHttp, gameProjectsFor } from '../game-projects.ts';
 import { communityPresetLikes, communityPresetReactions } from '../shared/game-community-presets.ts';
+import { DEFAULT_COMMUNITY_FEED_URL } from '../shared/trend-board-feed.ts';
 
 async function bundledPreset(id: string) {
   const raw = JSON.parse(await readFile(new URL('../shared/game-community-feed.json', import.meta.url), 'utf8'));
@@ -21,14 +23,10 @@ const plus = (base: Record<string, number>, extra: Record<string, number>) => {
 };
 
 beforeEach(t => {
-  const remote = process.env.OPENGAME_COMMUNITY_FEED_URL;
-  const account = process.env.MOTION_ACCOUNT_DIR;
-  delete process.env.OPENGAME_COMMUNITY_FEED_URL;
-  delete process.env.MOTION_ACCOUNT_DIR;
-  t.after(() => {
-    if (remote === undefined) delete process.env.OPENGAME_COMMUNITY_FEED_URL; else process.env.OPENGAME_COMMUNITY_FEED_URL = remote;
-    if (account === undefined) delete process.env.MOTION_ACCOUNT_DIR; else process.env.MOTION_ACCOUNT_DIR = account;
-  });
+  t.mock.property(process, 'env', { ...process.env });
+  runtimeEnv.set('communityFeedUrl', undefined);
+  runtimeEnv.set('feedsOffline', undefined);
+  runtimeEnv.set('accountDir', undefined);
   // All remote responses are mocked. No test may access the network.
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('Network disabled in community tests'); });
 });
@@ -105,6 +103,42 @@ test('feed drops invalid fields, invalid calendar dates and duplicates while pre
   assert.deepEqual(parseCommunityFeed([valid, ...invalid, { ...valid, summary: { en: 'duplicate', 'zh-CN': '重复' } }, item('new', '2026-12-01')]),
     [item('new', '2026-12-01'), valid]);
   assert.equal(parseCommunityFeed({ items: [valid] }), null);
+  assert.equal(parseCommunityFeed(invalid), null);
+  assert.deepEqual(parseCommunityFeed([]), []);
+});
+
+test('cleans optional fields without dropping valid posts, pictures or tags', () => {
+  const original = item();
+  assert.deepEqual(parseCommunityFeed([{
+    ...original, images: 'invalid', keyPoints: { en: 3, 'zh-CN': ['ok'] }, excerpt: { text: 42, lang: 'en' },
+    engagement: { likes: -2 }, tags: 'bad', sourceAvatar: 'file:///unavailable', topicId: [], genre: {},
+    addedAt: '2026-02-30', presetLikes: NaN, presetReactions: [], lang: {}, signal: [], selfReported: 'false',
+  }]), [original]);
+  assert.deepEqual(parseCommunityFeed([{
+    ...original, images: [false, 'https://image.example.org/pic', 'http://invalid.test'], tags: ['stage-build', 7],
+    presetReactions: { fire: 2, love: -1, money: 'many', invalid: 1 },
+  }]), [{ ...original, images: ['https://image.example.org/pic'], tags: ['stage-build'], presetReactions: { fire: 2 } }]);
+});
+
+test('requests the hosted R2 feed by default outside automated tests', async t => {
+  t.mock.property(process, 'execArgv', []);
+  delete process.env.NODE_TEST_CONTEXT;
+  delete process.env.VITEST;
+  const upstream = t.mock.method(globalThis, 'fetch', async () => Response.json([item()]));
+  const loader = new CommunityFeedLoader();
+  assert.equal((await loader.load()).source, 'remote');
+  assert.equal(DEFAULT_COMMUNITY_FEED_URL, 'https://releases.open-design.ai/open-game/feeds/game-community-feed.json');
+  assert.deepEqual(upstream.mock.calls.map(call => call.arguments[0]), [DEFAULT_COMMUNITY_FEED_URL]);
+
+  process.env.VITEST = 'true';
+  assert.equal((await loader.load()).source, 'bundled');
+  delete process.env.VITEST;
+  process.execArgv.push('--test');
+  assert.equal((await loader.load()).source, 'bundled');
+  process.execArgv.pop();
+  process.env.NODE_TEST_CONTEXT = 'child-v8';
+  assert.equal((await loader.load()).source, 'bundled');
+  assert.equal(upstream.mock.callCount(), 1);
 });
 
 test('bundled cache expires after five minutes and filters invalid snapshot entries', t => fixture(async workspace => {
@@ -121,13 +155,13 @@ test('bundled cache expires after five minutes and filters invalid snapshot entr
 }));
 
 test('remote success uses HTTPS with no redirects, deduplicates in-flight requests and caches for five minutes', async t => {
-  process.env.OPENGAME_COMMUNITY_FEED_URL = 'https://community.invalid/feed.json';
+  runtimeEnv.set('communityFeedUrl', 'https://community.invalid/feed.json');
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
     calls++;
-    assert.equal(url, process.env.OPENGAME_COMMUNITY_FEED_URL);
+    assert.equal(url, runtimeEnv.get('communityFeedUrl'));
     assert.equal(options.redirect, 'error');
     assert.ok(options.signal instanceof AbortSignal);
     return new Response(JSON.stringify([item('remote'), { ...item('bad'), verified: false }]));
@@ -147,7 +181,7 @@ test('remote success uses HTTPS with no redirects, deduplicates in-flight reques
 });
 
 test('remote failure falls back and is negatively cached for one minute before recovery', async t => {
-  process.env.OPENGAME_COMMUNITY_FEED_URL = 'https://community.invalid/failing.json';
+  runtimeEnv.set('communityFeedUrl', 'https://community.invalid/failing.json');
   let now = 1000;
   let fail = true;
   let calls = 0;
@@ -171,20 +205,89 @@ test('unsafe remote URLs never fetch and remote URL changes bypass unrelated cac
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response(JSON.stringify([item('remote')])); });
   const loader = new CommunityFeedLoader();
-  for (const url of ['http://example.invalid', 'https://user:password@example.invalid', 'https://example.invalid:444/feed', 'invalid']) {
-    process.env.OPENGAME_COMMUNITY_FEED_URL = url;
+  for (const url of ['http://example.invalid', 'https://user:password@example.invalid', 'https://example.invalid:444/feed',
+    'https://127.0.0.1/feed.json', 'https://feed.internal/feed.json', 'invalid', 'OFF', 'none', 'local', 'false', '0']) {
+    runtimeEnv.set('communityFeedUrl', url);
     assert.equal((await loader.load()).source, 'bundled');
   }
   assert.equal(calls, 0);
   for (const url of ['https://one.invalid/feed', 'https://two.invalid/feed']) {
-    process.env.OPENGAME_COMMUNITY_FEED_URL = url;
+    runtimeEnv.set('communityFeedUrl', url);
     assert.equal((await loader.load()).source, 'remote');
   }
   assert.equal(calls, 2);
 });
 
+test('overlapping sources retain separate last-good snapshots and cooldowns, then recover to an empty feed', async t => {
+  const loader = new CommunityFeedLoader();
+  const a = 'https://community.invalid/a.json', b = 'https://community.invalid/b.json';
+  const pendingA = Promise.withResolvers<void>();
+  let state: 'healthy' | 'failed' | 'empty' = 'healthy';
+  const upstream = t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (state === 'failed') return url === a ? Response.json([{ id: 'invalid' }]) : new Response(null, { status: 503 });
+    if (state === 'empty') return Response.json([]);
+    if (url === a) await pendingA.promise;
+    return Response.json([item(url === a ? 'a' : 'b')]);
+  });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  runtimeEnv.set('communityFeedUrl', a);
+  const requestA = loader.load();
+  runtimeEnv.set('communityFeedUrl', b);
+  const snapshotB = await loader.load();
+  pendingA.resolve();
+  const snapshotA = await requestA;
+  assert.deepEqual([snapshotA.items[0].id, snapshotB.items[0].id], ['a', 'b']);
+  assert.equal(await loader.load(), snapshotB);
+
+  t.mock.timers.tick(300_001);
+  state = 'failed';
+  for (const [url, snapshot] of [[a, snapshotA], [b, snapshotB], [a, snapshotA]] as const) {
+    runtimeEnv.set('communityFeedUrl', url);
+    assert.equal(await loader.load(), snapshot);
+  }
+  assert.equal(upstream.mock.callCount(), 4);
+  runtimeEnv.set('feedsOffline', '1');
+  assert.equal((await loader.load()).source, 'bundled');
+  runtimeEnv.set('feedsOffline', undefined);
+  runtimeEnv.set('communityFeedUrl', 'off');
+  assert.equal((await loader.load()).source, 'bundled');
+  assert.equal(upstream.mock.callCount(), 4);
+
+  runtimeEnv.set('communityFeedUrl', 'https://community.invalid/unavailable.json');
+  assert.equal((await loader.load()).source, 'bundled');
+  runtimeEnv.set('communityFeedUrl', a);
+  t.mock.timers.tick(60_001);
+  state = 'empty';
+  const empty = await loader.load();
+  assert.equal(empty.source, 'remote');
+  assert.deepEqual(empty.items, []);
+  assert.equal(upstream.mock.callCount(), 6);
+});
+
+test('evicts old source snapshots and failure cooldowns as configured URLs change', async t => {
+  let available = true;
+  const upstream = t.mock.method(globalThis, 'fetch', async () => available ? Response.json([item()]) : new Response(null, { status: 503 }));
+  const loader = new CommunityFeedLoader();
+  const urls = Array.from({ length: 9 }, (_, i) => `https://community.invalid/feed-${i}.json`);
+  for (const url of urls) {
+    runtimeEnv.set('communityFeedUrl', url);
+    assert.equal((await loader.load()).source, 'remote');
+  }
+  available = false;
+  runtimeEnv.set('communityFeedUrl', urls[0]);
+  assert.equal((await loader.load()).source, 'bundled');
+  for (const url of urls.slice(1)) {
+    runtimeEnv.set('communityFeedUrl', url + '?new');
+    assert.equal((await loader.load()).source, 'bundled');
+  }
+  available = true;
+  runtimeEnv.set('communityFeedUrl', urls[0]);
+  assert.equal((await loader.load()).source, 'remote');
+  assert.equal(upstream.mock.callCount(), 19);
+});
+
 test('remote HTTP errors, bad JSON, wrong shape and oversized declared or streamed bodies fall back', async t => {
-  process.env.OPENGAME_COMMUNITY_FEED_URL = 'https://community.invalid/bad.json';
+  runtimeEnv.set('communityFeedUrl', 'https://community.invalid/bad.json');
   const responses = [
     () => new Response('', { status: 302, headers: { location: 'https://other.invalid' } }),
     () => new Response('', { status: 503 }),
@@ -324,17 +427,17 @@ test('state file, workspace and ancestor symlinks are refused, including after a
 }));
 
 test('viewer IDs hash stable signed-in account IDs, survive session rotation and fall back locally', () => fixture(async workspace => {
-  process.env.MOTION_ACCOUNT_DIR = path.join(workspace, 'account');
-  const credentials = path.join(process.env.MOTION_ACCOUNT_DIR, 'credentials');
+  process.env.APP_ACCOUNT_DIR = path.join(workspace, 'account');
+  const credentials = path.join(process.env.APP_ACCOUNT_DIR, 'credentials');
   await mkdir(credentials, { recursive: true });
   assert.equal(await communityViewerId(workspace), 'local');
   const profile = { controlKey: 'test-control', controlKeyId: 'test-key-id', runtimeKey: 'test-runtime', user: { id: 'account-id', email: 'private@example.invalid' } };
   const save = async (value: unknown) => writeFile(path.join(credentials, 'config.json'), JSON.stringify({ profiles: { prod: value } }));
   await save(profile);
-  await writeFile(path.join(process.env.MOTION_ACCOUNT_DIR, 'session.json'), JSON.stringify({ id: 'session-one' }));
+  await writeFile(path.join(process.env.APP_ACCOUNT_DIR, 'session.json'), JSON.stringify({ id: 'session-one' }));
   const viewer = await communityViewerId(workspace);
   assert.match(viewer, /^account-[a-f0-9]{64}$/);
-  await writeFile(path.join(process.env.MOTION_ACCOUNT_DIR, 'session.json'), JSON.stringify({ id: 'session-two' }));
+  await writeFile(path.join(process.env.APP_ACCOUNT_DIR, 'session.json'), JSON.stringify({ id: 'session-two' }));
   assert.equal(await communityViewerId(workspace), viewer);
   await save({ ...profile, user: { id: 'other-account' } });
   assert.notEqual(await communityViewerId(workspace), viewer);
@@ -420,23 +523,19 @@ test('HTTP unknown items, malformed or oversized bodies, invalid fields and unsu
   }
 }));
 
-test('HTTP capacity errors expose COMMUNITY_STATE_FULL and anonymous cloud writes remain functional', t => fixture(async workspace => {
-  const mode = process.env.MOTION_DEPLOYMENT_MODE;
-  t.after(() => { if (mode === undefined) delete process.env.MOTION_DEPLOYMENT_MODE; else process.env.MOTION_DEPLOYMENT_MODE = mode; });
-  process.env.MOTION_DEPLOYMENT_MODE = 'cloud';
+test('standalone HTTP capacity errors expose COMMUNITY_STATE_FULL', () => fixture(async workspace => {
   const id = await bundledItem();
   await writeFile(statePath(workspace), JSON.stringify({ version: 1, viewers: { local: persistedViewer(Array.from({ length: 2000 }, (_, index) => `old-${index}`)) } }));
   const result = await route(workspace, 'PUT', `/api/games/community-feed/${encodeURIComponent(id)}/like`, { liked: true });
   assert.equal(result.status, 409);
   assert.equal(result.body.code, 'COMMUNITY_STATE_FULL');
-  assert.equal((await route(workspace, 'PUT', '/api/games/community-follows', { communities: ['cloud'], topics: [] })).status, 200);
 }));
 
 test('HTTP viewers stay separate across accounts while totals combine their likes', () => fixture(async workspace => {
-  process.env.MOTION_ACCOUNT_DIR = path.join(workspace, 'account');
-  const credentials = path.join(process.env.MOTION_ACCOUNT_DIR, 'credentials');
+  process.env.APP_ACCOUNT_DIR = path.join(workspace, 'account');
+  const credentials = path.join(process.env.APP_ACCOUNT_DIR, 'credentials');
   await mkdir(credentials, { recursive: true });
-  await writeFile(path.join(process.env.MOTION_ACCOUNT_DIR, 'session.json'), JSON.stringify({ id: 'active-session' }));
+  await writeFile(path.join(process.env.APP_ACCOUNT_DIR, 'session.json'), JSON.stringify({ id: 'active-session' }));
   const signIn = async (id: string) => writeFile(path.join(credentials, 'config.json'), JSON.stringify({ profiles: { prod: {
     controlKey: 'test-control', controlKeyId: 'test-key-id', runtimeKey: 'test-runtime', user: { id },
   } } }));
@@ -456,7 +555,7 @@ test('HTTP viewers stay separate across accounts while totals combine their like
   assert.deepEqual(feed.viewer.liked, [id]);
   assert.deepEqual(feed.viewer.follows.communities, ['one']);
   assert.equal(feed.recorded[id].likes, 2);
-  await rm(path.join(process.env.MOTION_ACCOUNT_DIR, 'session.json'));
+  await rm(path.join(process.env.APP_ACCOUNT_DIR, 'session.json'));
   feed = (await route(workspace, 'GET', '/api/games/community-feed')).body;
   assert.deepEqual(feed.viewer.liked, []);
   assert.equal(feed.recorded[id].likes, 2);

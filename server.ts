@@ -1,15 +1,22 @@
-import { gameHttp, attachGameRooms, gameProjectsFor } from './game-projects.ts';
+import { readBuiltInKitPreview } from './gateway/game-prop-catalog.ts';
+import { pickAccountAttribution } from './gateway/account-attribution.ts';
+import { GameError, markSafeClientHttpError, gameHttp, attachGameRooms, gameProjectsFor } from './game-projects.ts';
 import { startLocalGamePreview } from './gateway/local-game-preview.ts';
 import type { ExportFailure } from './tracking/tool-fields.ts';
 import { normalizeMcpCallerSurface, toolFailureFields } from './tracking/tool-fields.ts';
+import { extractDegradedVisualErrorFields } from './shared/visual-verification.ts';
 import { transcriptsFor, closeTranscripts } from './gateway/transcription.ts';
 import { projectArchiveHttp } from './gateway/project-archive-http.ts';
 import { modelMetadata } from './gateway/model-metadata.ts';
 import { assetConversations } from './gateway/asset-chat.ts';
 import { agentRuntimesFor, deploymentMode, isHostAllowed, isLocalDirectEnabled, resolvePublicOrigin } from './gateway/agent-runtimes.ts';
+import type { PilotAccess } from './gateway/cloud/pilot/authorization.ts';
+import { CloudTurnError } from './gateway/cloud/pilot/models.ts';
+import { isSuperAgentId, SUPER_AGENT_API } from './shared/super-agent.ts';
 import { renderBridgeInstallPowerShellScript, renderBridgeInstallShellScript, renderStandaloneBridgeScript } from './gateway/agent-bridge-script.ts';
-import { mcpHttpFor } from './gateway/mcp-http.ts';
+import { isDirectLoopback, mcpHttpFor } from './gateway/mcp-http.ts';
 import { contentBatchesFor } from './gateway/content-batch.ts';
+import { readGithubStars } from './gateway/github-stars.ts';
 import { triggersFor } from './gateway/triggers.ts';
 import { wechatMinigameFor } from './gateway/wechat-minigame.ts';
 import { closeWebPublishFor, webPublishFor } from './gateway/web-publish.ts';
@@ -19,6 +26,7 @@ import { mapWebPublishError, resolveWebPublishTarget } from './gateway/web-publi
 import { webPublishTargetKinds, type WebPublishMode, type WebPublishTargetKind } from './shared/web-publish.ts';
 import { createAutomationHost } from './gateway/automation-host.ts';
 import { MCP_HTTP_PATH } from './shared/mcp-http.ts';
+import { RuntimeEnv, runtimeEnv } from './shared/runtime-env.ts';
 import {
   OPENDESIGN_KERNEL_TOOLS,
   isAutomationEnabled,
@@ -27,21 +35,24 @@ import {
   resolveDefaultV2KernelMode,
 } from './shared/opendesign-kernel-tools.ts';
 import { superAgentConversations } from './gateway/super-agent.ts';
-import { readBuiltInKitPreview, searchModels } from './gateway/model-catalog.ts';
+import { CatalogUnavailableError, searchModels } from './gateway/model-catalog.ts';
 import { collectWorkspaceResources } from './gateway/super-agent-resources.ts';
 import { pipeline } from 'node:stream/promises';
-import {
-  listTaskWorkspaceEntries,
-  openTaskWorkspaceFile,
-  resolveAuthorizedWorkspaceRoots,
-  superAgentFileRootsFor,
-  workspaceFileMetadata,
-  workspaceFileRange,
-} from './gateway/super-agent-workspace.ts';
+import { GAME_FILES_UNAVAILABLE, listTaskWorkspaceEntries, openTaskWorkspaceFile, resolveAuthorizedWorkspaceRoots, superAgentFileRootsFor, workspaceFileMetadata, workspaceFileRange } from './gateway/super-agent-workspace.ts';
 import { assetHttp } from './gateway/asset-http.ts';
 import { capabilityDiscover, capabilityRun, loadCapabilityCatalog, syncCapabilityRemoteConfig } from './gateway/capability-center.ts';
 import { extractRequestReferenceMeta, isMediaTelemetryModality, recordPreGatewayRejection, spatialKindForCapability } from './gateway/media-telemetry.ts';
 import { findCapability } from './shared/capability-registry.ts';
+import {
+  isPhase1MotionWriteTool,
+  phase1MotionToolArguments,
+  phase1MotionToolName,
+  phase1MotionWriteMessage,
+  phase1MotionWriteProjectId,
+  projectAgentActiveBody,
+  PROJECT_AGENT_ACTIVE_MESSAGE,
+  PROJECT_AGENT_ACTIVE_RENAME_MESSAGE,
+} from './shared/phase1-motion-write-tools.ts';
 import { getWorkflow } from './shared/workflow.ts';
 import { attachmentDisposition } from './shared/http-header.ts';
 import { isMain } from './shared/entry.ts';
@@ -57,7 +68,7 @@ import type { ExportJob } from './workspace.ts';
 import { cliPath, ensureRuntime, execute, HYPERFRAMES_VERSION, inspectProject, pluginRoot, runHyperframes, startStudio, stopCommands } from './hyperframes.ts';
 import type { Studio } from './hyperframes.ts';
 import { VERSION } from './preview.ts';
-import { templates } from './template-library.ts';
+import { lookupTemplate, templates } from './template-library.ts';
 import { templateRecipe } from './template-catalog.ts';
 import { templateCatalogFor } from './prism-templates.ts';
 import { upgradeTemplateGuidePage, compactNativeGuideStage, authoredTemplateGuide } from './shared/template-guide.ts';
@@ -70,6 +81,7 @@ import { agentGuide, containerIntegration, integrationConfig, integrationHost, t
 import { validateInstruction } from './shared/conversation.ts';
 import { creationMode, creationModes, artifactViewers, availableSession, type CreativeSession, type CreationMode } from './shared/session.ts';
 import { gatewayFor } from './gateway/service.ts';
+import { forwardUserFeedback } from './gateway/user-feedback.ts';
 import { providerDirectory, setDefaultModel, syncProvider } from './gateway/settings.ts';
 import { isMediaProvider, registeredProvider } from './shared/provider-registry.ts';
 import { closeLocalAgentsFor, localAgentsFor } from './gateway/local-agents.ts';
@@ -109,10 +121,14 @@ import { brandKitHttp } from './gateway/brand-http.ts';
 import { brandKitsFor } from './gateway/brand-kits.ts';
 import { AssetLibrary } from './gateway/asset-library.ts';
 import { scenarioHttp } from './gateway/scenario-http.ts';
-import { designHttp } from './design-projects.ts';
+import { designExportSandboxWarning, designHttp } from './design-projects.ts';
+import { localPublishApprovals, localPublishIdentity } from './gateway/publish-approval.ts';
+import { confirmPublishInDesktop, matchesPublishOperator } from './gateway/publish-approval-host.ts';
+import { publishApprovalId, publishApprovalPath } from './shared/publish-approval.ts';
+import { isPublishApprovalSubmission, publishApprovalPage, publishApprovalPageHeaders } from './shared/publish-approval-page.ts';
 
 const sharedStore = new WorkspaceStore();
-export type Service = { trackingHosts?: Map<string, { host: HostContext; createdAt: number }>; diagnostics?: { running: boolean; lastExport: number; events: number; window: number }; studio?: Studio; runtimeRoot?: string; nativeRoot?: string; startupCommit?: string; lastActivityAt?: number; ffmpeg?: boolean; ffmpegPromise?: Promise<boolean>; poller?: Pick<AdaptivePoller, 'nudge'>; switching?: boolean; studioPort?: number; browser?: WorkspaceBrowser; editorToken?: string; ensureStudio?: (projectId?: string) => Promise<Studio>; launchStudio?: (directory: string, port: number) => Promise<Studio>; phase1?: Phase1Service; phase1Mutation?: Promise<void>; tracking?: OmTracking; localGamePreview?: (id: string, search?: string) => string };
+export type Service = { trackingHosts?: Map<string, { host: HostContext; createdAt: number }>; diagnostics?: { running: boolean; lastExport: number; events: number; window: number }; studio?: Studio; runtimeRoot?: string; nativeRoot?: string; startupCommit?: string; lastActivityAt?: number; ffmpeg?: boolean; ffmpegPromise?: Promise<boolean>; poller?: Pick<AdaptivePoller, 'nudge'>; switching?: boolean; studioPort?: number; browser?: WorkspaceBrowser; editorToken?: string; mcpManagementToken?: string; publishApprovalCredential?: string; confirmPublish?: typeof confirmPublishInDesktop; ensureStudio?: (projectId?: string) => Promise<Studio>; launchStudio?: (directory: string, port: number) => Promise<Studio>; phase1?: Phase1Service; phase1Mutation?: Promise<void>; tracking?: OmTracking; localGamePreview?: (id: string, search?: string) => string };
 const service: Service = {};
 const working = new Set<string>();
 const runningExports = new Map<string, AbortController>();
@@ -365,11 +381,11 @@ function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data));
 }
 async function input(req: IncomingMessage, maxBytes = 9 * 1024 * 1024) {
-  if (!req.headers['content-type']?.startsWith('application/json')) throw new Error('需要 application/json');
+  if (!req.headers['content-type']?.startsWith('application/json')) throw markSafeClientHttpError(new Error('需要 application/json'), 415);
   let size = 0; const chunks: Buffer[] = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > maxBytes) throw new Error('提交内容超过大小限制');
+    if (size > maxBytes) throw markSafeClientHttpError(new Error('提交内容超过大小限制'), 413);
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString());
@@ -380,9 +396,7 @@ async function readRawBuffer(req: IncomingMessage, maxBytes = 50 * 1024 * 1024):
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buf.length;
-    if (size > maxBytes) {
-      throw Object.assign(new Error('提交内容超过大小限制'), { status: 413 });
-    }
+    if (size > maxBytes) throw markSafeClientHttpError(new Error('提交内容超过大小限制'), 413);
     chunks.push(buf);
   }
   return Buffer.concat(chunks);
@@ -392,7 +406,7 @@ async function readRawBody(req: IncomingMessage, maxBytes = 1024 * 1024): Promis
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > maxBytes) throw new Error('提交内容超过大小限制');
+    if (size > maxBytes) throw markSafeClientHttpError(new Error('提交内容超过大小限制'), 413);
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   return Buffer.concat(chunks).toString('utf8');
@@ -404,11 +418,15 @@ function resolveTrackingHost(context: Service, token: unknown): HostContext | un
   return page && Date.now() - page.createdAt <= 86_400_000 ? page.host : undefined;
 }
 
+function serverKernelMode() {
+  return deploymentMode() === 'cloud' ? 'legacy' : resolveDefaultV2KernelMode(process.env);
+}
+
 async function invokePhase1WithTracking(
   store: WorkspaceStore,
   context: Service,
   originUrl: string,
-  data: { name: string; arguments?: any; trackingHost?: unknown; trackingContext?: string; channel?: unknown; callerSurface?: unknown },
+  data: { name: string; arguments?: any; trackingHost?: unknown; trackingContext?: string; channel?: unknown; callerSurface?: unknown; readOnly?: boolean },
   emitUpgradeLinkResult = true,
 ) {
   if (!context.runtimeRoot) throw new Error('RUNTIME_NOT_READY');
@@ -419,15 +437,22 @@ async function invokePhase1WithTracking(
   const mcpChannel: 'mcp_stdio' | 'mcp_http' = data.channel === 'mcp_http' ? 'mcp_http' : 'mcp_stdio';
   const callerSurface = normalizeMcpCallerSurface(data.callerSurface)
     ?? (channel === 'gui' || host.mcp_client_name === 'openmotion_super_agent' ? 'studio_super_agent' : 'external_mcp');
+  const trackingContext = typeof data.trackingContext === 'string' && data.trackingContext.trim()
+    ? data.trackingContext.trim()
+    : undefined;
   let result;
   try {
-    result = isKernelToolName(data.name)
+    const kernelTool = isKernelToolName(data.name);
+    if (kernelTool && deploymentMode() === 'cloud') throw new Error('MCP_TOOL_NOT_EXPOSED: ' + data.name);
+    result = kernelTool
       ? await phase1.callKernel(data.name, data.arguments ?? {}, host, {
           attributeEntry: Object.hasOwn(data, 'trackingHost'),
           channel,
           mcpChannel,
           callerSurface,
           emitUpgradeLinkResult,
+          ...(data.readOnly === true ? { readOnly: true } : {}),
+          ...(trackingContext ? { trackingContext } : {}),
         })
       : await phase1.call(data.name, data.arguments ?? {}, host, {
           attributeEntry: Object.hasOwn(data, 'trackingHost'),
@@ -435,6 +460,8 @@ async function invokePhase1WithTracking(
           mcpChannel,
           callerSurface,
           emitUpgradeLinkResult,
+          ...(data.readOnly === true ? { readOnly: true } : {}),
+          ...(trackingContext ? { trackingContext } : {}),
         });
   } finally {
     touchServerActivity(context);
@@ -457,18 +484,8 @@ async function invokePhase1WithTracking(
 
 // Legacy callers can send an empty POST. The gateway validates optional attribution fields.
 async function accountAttribution(req: IncomingMessage) {
-  if (!req.headers['content-type']?.startsWith('application/json')) return {};
-  const body = await input(req, 4096).catch(() => ({}));
-  return {
-    hookId: body?.hookId,
-    entryId: body?.entryId,
-    studioId: body?.studioId,
-    modality: body?.modality,
-    entryFrom: body?.entryFrom,
-    gameId: body?.gameId,
-    templateId: body?.templateId,
-    trackingContext: body?.trackingContext,
-  };
+  const body = req.headers['content-type']?.startsWith('application/json') ? await input(req, 4096).catch(() => ({})) : {};
+  return pickAccountAttribution(body);
 }
 
 function revision(value: unknown): asserts value is string {
@@ -572,6 +589,7 @@ async function legacyCreation(store: WorkspaceStore, context: Service, origin: s
 function ensurePhase1(store: WorkspaceStore, context: Service, origin: string) {
   const authority = store.workspaceStore ?? store;
   const runtimeRoot = context.runtimeRoot ?? pluginRoot;
+  webPublishFor(authority.directory, gatewayFor(authority, context.tracking).account);
   return (context.phase1 ??= new Phase1Service(authority, runtimeRoot, {
     origin: () => origin,
     nativeUrl: () => context.studio?.alive() ? context.studio.url : undefined,
@@ -598,7 +616,7 @@ const sideEffectingGet = [/^\/api\/settings\/account$/, /^\/api\/models$/, /^\/a
 
 function requestOriginContext(req: IncomingMessage, host: string | undefined) {
   const protoHeader = Array.isArray(req.headers['x-forwarded-proto']) ? req.headers['x-forwarded-proto'][0] : req.headers['x-forwarded-proto'];
-  const trustForwardedProto = deploymentMode() !== 'local' || Boolean(process.env.MOTION_PUBLIC_ORIGIN?.trim());
+  const trustForwardedProto = deploymentMode() !== 'local' || Boolean(runtimeEnv.raw('publicOrigin')?.trim());
   const proto = protoHeader?.split(',')[0]?.trim().toLowerCase() === 'https' && trustForwardedProto ? 'https' : 'http';
   const originUrl = new URL(`${proto}://${host || 'localhost'}`).origin;
   const publicOrigin = resolvePublicOrigin(originUrl);
@@ -621,7 +639,20 @@ function requestOriginMatches(
   }
 }
 
-export async function handler(req: IncomingMessage, res: ServerResponse, store = sharedStore, context = service) {
+/** The runtime a conversation turn of this store runs with; the cloud bridge also uses it to pick up turns. */
+export function superAgentRuntimeFor(store: WorkspaceStore, context: Service, origin: string, pilotAccess?: PilotAccess) {
+  return {
+    pilotAccess,
+    origin,
+    phase1: () => ensurePhase1(store, context, origin),
+    runtimeRoot: context.runtimeRoot,
+  };
+}
+
+// A local Studio session gets a manual-run credential only, never the private editor token.
+const manualTokens = new WeakMap<Service, string>();
+
+export async function handler(req: IncomingMessage, res: ServerResponse, store = sharedStore, context = service, pilotAccess?: PilotAccess) {
   res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store');
   const rawPath = (req.url || '/').split('?', 1)[0];
   if (req.method && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
@@ -638,7 +669,10 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
     if (host && !isHostAllowed(host)) return json(res, 403, { error: '只允许本地访问' });
     const { proto, originUrl, publicOrigin } = requestOriginContext(req, host);
     if (rawPath === MCP_HTTP_PATH) {
-      const kernelMode = resolveDefaultV2KernelMode(process.env);
+      const mcpProtoHeader = Array.isArray(req.headers['x-forwarded-proto']) ? req.headers['x-forwarded-proto'][0] : req.headers['x-forwarded-proto'];
+      const mcpProto = mcpProtoHeader?.split(',')[0]?.trim().toLowerCase() === 'https' && (runtimeEnv.has('publicOrigin') || runtimeEnv.has('deploymentMode')) ? 'https' : 'http';
+      const mcpOrigin = new URL(`${mcpProto}://${host || 'localhost'}`).origin;
+      const kernelMode = serverKernelMode();
       await mcpHttpFor(store).handle(req, res, {
         editorToken: context.editorToken,
         previewOrigin: publicOrigin,
@@ -647,14 +681,53 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       });
       return;
     }
+    if (rawPath.startsWith(publishApprovalPath + '/')) {
+      const id = rawPath.slice(publishApprovalPath.length + 1);
+      const respond = (status: number, state: Parameters<typeof publishApprovalPage>[0], record?: Parameters<typeof publishApprovalPage>[1]) => {
+        res.writeHead(status, publishApprovalPageHeaders);
+        res.end(publishApprovalPage(state, record, Boolean(context.publishApprovalCredential)));
+      };
+      if ((!isDirectLoopback(req) && !context.publishApprovalCredential) || !publishApprovalId.test(id) || req.headers.authorization || !['GET', 'POST'].includes(req.method ?? '')) {
+        return respond(404, 'unavailable');
+      }
+      const authority = store.workspaceStore ?? store;
+      const publishService = webPublishFor(authority.directory, gatewayFor(authority, context.tracking).account);
+      const identity = await localPublishIdentity(publishService);
+      if (!identity) return respond(401, 'signed_out');
+      const record = await localPublishApprovals.read(id, identity);
+      if (!record) return respond(404, 'unavailable');
+      if (req.method === 'GET') return respond(200, record.approved ? 'approved' : 'pending', record);
+      if (record.approved) return respond(409, 'unavailable');
+      const submission = {
+        origin: req.headers.origin,
+        site: String(req.headers['sec-fetch-site'] ?? ''),
+        mode: String(req.headers['sec-fetch-mode'] ?? ''),
+        destination: String(req.headers['sec-fetch-dest'] ?? ''),
+        activation: String(req.headers['sec-fetch-user'] ?? ''),
+      };
+      if (!isPublishApprovalSubmission(submission, originUrl) && !isPublishApprovalSubmission(submission, publicOrigin)) return respond(403, 'unavailable');
+      const body = await readRawBody(req, 1024).catch(() => null);
+      if (body === null) return respond(400, 'unavailable');
+      const form = new URLSearchParams(body);
+      const decision = form.get('decision');
+      if (decision !== 'approve' && decision !== 'decline') return respond(400, 'unavailable');
+      if (decision === 'approve') {
+        const operator = matchesPublishOperator(form.get('operatorCredential'), context.publishApprovalCredential);
+        const native = !context.publishApprovalCredential && isDirectLoopback(req)
+          && await (context.confirmPublish ?? confirmPublishInDesktop)(record);
+        if (!operator && !native) return respond(403, 'unavailable');
+      }
+      const currentIdentity = await localPublishIdentity(publishService);
+      if (currentIdentity?.user !== identity.user || currentIdentity.workspace !== identity.workspace) return respond(409, 'unavailable');
+      if (!await localPublishApprovals.decide(id, identity, decision === 'approve')) return respond(409, 'unavailable');
+      return respond(200, decision === 'approve' ? 'approved' : 'declined');
+    }
     const isBridgeDaemonRoute =
-      /^\/(?:motion|design)-api\/agent-runtimes\/bridge\/(?:register|heartbeat|stream|events|tool-call)$/.test(rawPath)
+      /^\/(?:motion|design|cloud)-api\/agent-runtimes\/bridge\/(?:register|heartbeat|stream|events|tool-call)$/.test(rawPath)
       && typeof req.headers.authorization === 'string'
       && /^Bearer\s+/i.test(req.headers.authorization);
-    const isTriggerWebhookRoute =
-      /^\/(?:motion|design)-api\/triggers\/[a-f0-9-]{36}\/fire$/.test(rawPath)
-      && ((typeof req.headers.authorization === 'string' && /^Bearer\s+/i.test(req.headers.authorization))
-        || typeof req.headers['x-openmotion-signature'] === 'string');
+    const isTriggerWebhookRoute = req.method === 'POST'
+      && /^\/(?:motion|design|cloud)-api\/triggers\/[a-f0-9-]{36}\/fire$/.test(rawPath);
     if (!['GET', 'HEAD'].includes(req.method || '') && !isBridgeDaemonRoute && !isTriggerWebhookRoute && !requestOriginMatches(req.headers.origin, originUrl, publicOrigin)) {
       return json(res, 403, { error: '仅允许当前预览页面发起修改' });
     }
@@ -664,7 +737,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       store = store.forProject(projectHeader);
     }
     const originalUrl = new URL(req.url || '/', 'http://localhost');
-    const motionRequest = /^\/(?:motion|design)-api\//.test(originalUrl.pathname);
+    const motionRequest = /^\/(?:motion|design|cloud)-api\//.test(originalUrl.pathname);
     const url = new URL(originalUrl);
     if (motionRequest && url.searchParams.has('projectId')) {
       const id = url.searchParams.get('projectId')!;
@@ -688,7 +761,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         if (artifact) await context.ensureStudio(artifact.projectId);
       }
     }
-    if (motionRequest) url.pathname = url.pathname.replace(/^\/(?:motion|design)-api\//, '/api/');
+    if (motionRequest) url.pathname = url.pathname.replace(/^\/(?:motion|design|cloud)-api\//, '/api/');
     const editorUrl = `${proto}://${host || 'localhost'}/#project/${store.projectId}`;
     const fetchSite = Array.isArray(req.headers['sec-fetch-site']) ? req.headers['sec-fetch-site'][0] : req.headers['sec-fetch-site'];
     if ((req.method === 'GET' || req.method === 'HEAD') && sideEffectingGet.some(pattern => pattern.test(url.pathname))) {
@@ -699,12 +772,39 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         return json(res, 403, { error: '仅允许当前预览页面读取' });
       }
     }
+    if (deploymentMode() !== 'cloud' && originalUrl.pathname === '/motion-api/user-feedback' && req.method === 'POST') {
+      const account = gatewayFor(store, context.tracking).account;
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      const result = await forwardUserFeedback(await input(req, 32 * 1024), {
+        accountId: () => account.feedbackAccountId(),
+        verify: req.headers['x-feedback-verify'] === '1',
+        trackingDirectory: req.headers.dnt !== '1' && req.headers['sec-gpc'] !== '1' && context.tracking?.enabled()
+          ? (store.workspaceStore ?? store).directory : undefined,
+        version: VERSION,
+        signal: controller.signal,
+      });
+      return json(res, result.status, result.body);
+    }
+    if (motionRequest && url.pathname === '/api/github-stars' && req.method === 'GET') {
+      const stars = await readGithubStars();
+      if (!stars) return json(res, 503, { error: 'GITHUB_STARS_UNAVAILABLE' });
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return json(res, 200, stars);
+    }
     if (motionRequest && url.pathname.startsWith('/api/agent-runtimes')) {
       const runtimeDir = (store.workspaceStore ?? store).directory;
       const registry = agentRuntimesFor(runtimeDir);
+      // The cloud only lists its built-in runtime; bridges, custom services and the default choice stay local features.
+      if (deploymentMode() === 'cloud' && !(url.pathname === '/api/agent-runtimes' && req.method === 'GET')) {
+        return json(res, 403, { error: 'Agent runtimes cannot be changed in the cloud', code: 'RUNTIME_NOT_AVAILABLE' });
+      }
 
       if (url.pathname === '/api/agent-runtimes' && req.method === 'GET') {
-        return json(res, 200, await registry.directory(publicOrigin));
+        return json(res, 200, await registry.directory(publicOrigin, pilotAccess));
+      }
+      if (req.method !== 'GET' && !isBridgeDaemonRoute && !mcpHttpFor(store).canManageTokens(req, context)) {
+        return json(res, 403, { error: 'Agent runtime management requires a direct local connection or management credentials' });
       }
       if (url.pathname === '/api/agent-runtimes/default' && req.method === 'PUT') {
         const data = await input(req, 16 * 1024);
@@ -810,6 +910,9 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
     }
     if (motionRequest && url.pathname.startsWith('/api/mcp/')) {
       const mcpGateway = mcpHttpFor(store);
+      if (!mcpGateway.canManageTokens(req, context)) {
+        return json(res, 403, { error: 'MCP token management requires a direct local connection or management credentials' });
+      }
       if (url.pathname === '/api/mcp/status' && req.method === 'GET') {
         return json(res, 200, await mcpGateway.status(originUrl));
       }
@@ -826,14 +929,16 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       }
       return json(res, 404, { error: 'MCP management endpoint not found' });
     }
+    const automationHostFor = (paidRunApproved: boolean) => createAutomationHost({
+      store: store.workspaceStore ?? store,
+      origin: () => originUrl,
+      phase1: () => ensurePhase1(store, context, originUrl),
+      runtimeRoot: context.runtimeRoot,
+      paidRunApproved,
+    });
     if (motionRequest && url.pathname.startsWith('/api/content-batches')) {
       const batches = contentBatchesFor(store);
-      const automationHost = createAutomationHost({
-        store: store.workspaceStore ?? store,
-        origin: () => originUrl,
-        phase1: () => ensurePhase1(store, context, originUrl),
-        runtimeRoot: context.runtimeRoot,
-      });
+      const automationHost = automationHostFor(true);
       if (url.pathname === '/api/content-batches' && req.method === 'GET') {
         return json(res, 200, await batches.list(url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined));
       }
@@ -879,13 +984,13 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
     }
     if (motionRequest && url.pathname.startsWith('/api/triggers')) {
       const triggers = triggersFor(store);
-      const automationHost = createAutomationHost({
-        store: store.workspaceStore ?? store,
-        origin: () => originUrl,
-        phase1: () => ensurePhase1(store, context, originUrl),
-        runtimeRoot: context.runtimeRoot,
-      });
       if (url.pathname === '/api/triggers' && req.method === 'GET') {
+        if (req.headers['sec-fetch-site'] === 'same-origin' && isDirectLoopback(req) && !mcpHttpFor(store).isAuthRequired()) {
+          const token = manualTokens.get(context) ?? crypto.randomUUID();
+          manualTokens.set(context, token);
+          res.setHeader('X-OpenMotion-Manual-Token', token);
+          res.setHeader('Cache-Control', 'no-store');
+        }
         return json(res, 200, await triggers.list());
       }
       if (url.pathname === '/api/triggers' && req.method === 'POST') {
@@ -894,35 +999,44 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       if (url.pathname === '/api/triggers/runs' && req.method === 'GET') {
         return json(res, 200, await triggers.runs(url.searchParams.get('triggerId') ?? undefined));
       }
-      const triggerRoute = url.pathname.match(/^\/api\/triggers\/([a-f0-9-]+)(?:\/(fire|runs))?$/);
+      const triggerRoute = url.pathname.match(/^\/api\/triggers\/([a-f0-9-]+)(?:\/(fire|manual|runs))?$/);
       if (triggerRoute) {
         const [, triggerId, action] = triggerRoute;
         if (!action && req.method === 'GET') return json(res, 200, { trigger: await triggers.get(triggerId) });
         if (!action && req.method === 'PATCH') return json(res, 200, { trigger: await triggers.update(triggerId, await input(req, 128 * 1024)) });
         if (!action && req.method === 'DELETE') return json(res, 200, await triggers.delete(triggerId));
         if (action === 'runs' && req.method === 'GET') return json(res, 200, await triggers.runs(triggerId));
-        if (action === 'fire' && req.method === 'POST') {
-          const rawBody = await readRawBody(req, 1024 * 1024);
+        if ((action === 'fire' || action === 'manual') && req.method === 'POST') {
+          const body = await readRawBuffer(req, 1024 * 1024);
+          if (action === 'fire') {
+            try {
+              const signature = req.headers['x-openmotion-signature'];
+              await triggers.authenticateWebhook(triggerId, {
+                authorization: req.headers.authorization,
+                signature: typeof signature === 'string' ? signature : undefined,
+              }, body);
+            } catch {
+              return json(res, 401, { error: 'Unauthorized webhook' });
+            }
+          } else {
+            const gateway = mcpHttpFor(store);
+            const token = manualTokens.get(context);
+            const localStudio = token && req.headers['x-openmotion-manual-token'] === token
+              && isDirectLoopback(req) && !gateway.isAuthRequired();
+            if (!localStudio && !gateway.canManageTokens(req, { ...context, requireCredential: true })) {
+              return json(res, 403, { error: 'Manual runs require editor or management credentials' });
+            }
+          }
+          const rawBody = body.toString('utf8');
           let payload: Record<string, unknown> = {};
           if (rawBody.trim()) {
             try { payload = JSON.parse(rawBody); } catch { return json(res, 400, { error: 'Invalid JSON trigger payload' }); }
           }
-          const hasWebhookCreds =
-            (typeof req.headers.authorization === 'string' && /^Bearer\s+/i.test(req.headers.authorization))
-            || typeof req.headers['x-openmotion-signature'] === 'string';
-          let source: 'webhook' | 'manual' = 'manual';
-          if (!req.headers.origin || hasWebhookCreds) {
-            try {
-              const sigHeader = Array.isArray(req.headers['x-openmotion-signature'])
-                ? req.headers['x-openmotion-signature'][0]
-                : req.headers['x-openmotion-signature'];
-              await triggers.authenticateWebhook(triggerId, { authorization: req.headers.authorization, signature: sigHeader }, rawBody);
-              source = 'webhook';
-            } catch (err) {
-              return json(res, 401, { error: err instanceof Error ? err.message : 'Unauthorized webhook' });
-            }
-          }
-          const wait = url.searchParams.get('wait') === '1' || (payload as any).wait === true;
+          const wait = url.searchParams.get('wait') === '1' || payload?.wait === true;
+          const source = action === 'fire' ? 'webhook' : 'manual';
+          // A webhook authenticates an unattended trigger, not an interactive
+          // paid-media approval. Only a manual launch grants this execution.
+          const automationHost = automationHostFor(source === 'manual');
           return json(res, 200, await triggers.fire(triggerId, payload, automationHost, source, { wait }));
         }
       }
@@ -1009,15 +1123,24 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       }
     }
     if (motionRequest && url.pathname.startsWith('/api/model-catalog/')) {
-      const kitPreviewMatch = req.method === 'GET' ? /^\/api\/model-catalog\/kit-preview\/([a-z0-9_-]+)\/([a-z0-9_-]+)\.png$/.exec(url.pathname) : null;
-      if (kitPreviewMatch) {
-        const png = await readBuiltInKitPreview(kitPreviewMatch[1], kitPreviewMatch[2]);
-        if (!png) return json(res, 404, { error: 'Kit preview not found' });
-        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=3600', 'Content-Length': String(png.length) });
-        res.end(png);
-        return;
+      const preview = req.method === 'GET' && /^\/api\/model-catalog\/kit-preview\/([a-z0-9_-]+)\/([a-z0-9_-]+)\.png$/.exec(url.pathname);
+      if (preview) {
+        const png = await readBuiltInKitPreview(preview[1], preview[2]);
+        if (!png) return json(res, 404, { error: 'Unknown prop preview' });
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length, 'Cache-Control': 'private, max-age=3600' });
+        return res.end(png);
       }
-      if (req.method === 'GET' && url.pathname === '/api/model-catalog/search') return json(res, 200, await searchModels(url.searchParams.get('q'), url.searchParams.get('dimension'), url.searchParams.get('cursor')));
+      if (req.method === 'POST' && url.pathname === '/api/model-catalog/import') {
+        const data = await input(req, 8192);
+        try {
+          const games = gameProjectsFor((store.workspaceStore ?? store).directory, context.runtimeRoot);
+          return json(res, 200, await games.importBuiltInProp(data.gameId, data.catalogId, data.palette));
+        } catch (error) {
+          if (error instanceof GameError) return json(res, error.status, { error: error.message });
+          throw error;
+        }
+      }
+      if (req.method === 'GET' && url.pathname === '/api/model-catalog/search') return json(res, 200, await searchModels(url.searchParams.get('q'), url.searchParams.get('dimension'), url.searchParams.get('cursor'), url.searchParams.get('locale')));
       if (req.method === 'POST' && ['/api/model-catalog/open', '/api/model-catalog/acquire'].includes(url.pathname)) {
         const data = await input(req, 8192);
         const conversations = superAgentConversations(store, context.tracking);
@@ -1030,6 +1153,23 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
     }
     if (motionRequest && url.pathname.startsWith('/api/super-agent')) {
       const superAgent = superAgentConversations(store, context.tracking);
+      const superAgentRuntime = () => superAgentRuntimeFor(store, context, originUrl, pilotAccess);
+      if (url.pathname === '/api/super-agent/capabilities' && req.method === 'GET') {
+        const {
+          CLOUD_PILOT_ENABLED_STUDIOS, describePilotDefaultSkills, isEvalSkillOverrideAllowed, isGameArchiveImportEnabled,
+        } = await import('./gateway/cloud/pilot/sessions.ts');
+        const mode = deploymentMode();
+        return json(res, 200, {
+          deploymentMode: mode,
+          studios: mode === 'cloud' ? [...CLOUD_PILOT_ENABLED_STUDIOS] : ['game', 'design', 'motion', 'media'],
+          features: {
+            gameArchiveImport: mode === 'local' ? true : isGameArchiveImportEnabled(),
+            gameArchiveExport: true,
+            candidateSkillsOverride: isEvalSkillOverrideAllowed(),
+          },
+          ...describePilotDefaultSkills(),
+        });
+      }
       if (url.pathname === '/api/super-agent/resources' && req.method === 'GET') {
         const modality = url.searchParams.get('modality');
         const groupBy = url.searchParams.get('groupBy');
@@ -1060,6 +1200,17 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         if (!fileName || fileName.length > 260) {
           return json(res, 400, { error: 'A valid X-File-Name header is required' });
         }
+        // The file's path inside a picked or dropped folder, so same-named files in different folders stay apart.
+        let filePath: string | undefined;
+        try {
+          filePath = decodeURIComponent(String(req.headers['x-file-path'] ?? '').trim()) || undefined;
+        } catch {
+          return json(res, 400, { error: 'A valid X-File-Path header is required' });
+        }
+        const rawChatId = String(req.headers['x-super-agent-chat-id'] ?? '').trim();
+        if (rawChatId && !isSuperAgentId(rawChatId)) {
+          return json(res, 400, { error: 'A valid X-Super-Agent-Chat-Id header is required' });
+        }
         const maxUploadBytes = 50 * 1024 * 1024;
         if (Number(req.headers['content-length']) > maxUploadBytes) {
           res.writeHead(413, { 'Content-Type': 'application/json' });
@@ -1072,10 +1223,13 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
             fileName,
             buf,
             typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : undefined,
+            filePath,
+            rawChatId || undefined,
           );
           return json(res, 200, { attachment });
         } catch (err) {
-          const status = (err as { status?: number })?.status === 413 ? 413 : 400;
+          const errStatus = (err as { status?: number })?.status;
+          const status = errStatus === 413 || errStatus === 503 ? errStatus : 400;
           return json(res, status, { error: err instanceof Error ? err.message : 'Upload failed' });
         }
       }
@@ -1090,7 +1244,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
             binary: loaded.binary,
             sizeBytes: loaded.meta.sizeBytes,
             mimeType: loaded.meta.mimeType,
-            previewUrl: `/motion-api/super-agent/uploads/${encodeURIComponent(uploadId)}`,
+            previewUrl: `${SUPER_AGENT_API}/uploads/${encodeURIComponent(uploadId)}`,
           });
         }
         res.writeHead(200, {
@@ -1130,6 +1284,9 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         const workingDir = url.searchParams.get('workingDir')?.trim() || undefined;
         const query = url.searchParams.get('query') ?? undefined;
         const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined;
+        const effectiveLimit = Number.isFinite(Number(limit))
+          ? Math.max(1, Math.min(200, Math.floor(Number(limit))))
+          : 80;
         const chat = chatId ? await superAgent.get(chatId).catch(() => null) : null;
         const { roots } = await resolveAuthorizedWorkspaceRoots({
           storeDir: authorityDir,
@@ -1140,9 +1297,19 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           registry: superAgentFileRootsFor(authorityDir),
           requireScope: false,
         });
-        return json(res, 200, {
-          items: roots.length ? await listTaskWorkspaceEntries(roots, { query, limit, storeDir: authorityDir }) : [],
-        });
+        const [uploadedItems, workspaceItems] = await Promise.all([
+          chatId && chat ? superAgent.listUploadedFiles(chatId, { query, limit: effectiveLimit, chat }) : Promise.resolve([]),
+          roots.length ? listTaskWorkspaceEntries(roots, { query, limit: effectiveLimit, storeDir: authorityDir }) : Promise.resolve([]),
+        ]);
+        const items = uploadedItems.length + workspaceItems.length <= effectiveLimit
+          ? [...uploadedItems, ...workspaceItems]
+          : (() => {
+            const uploadCap = workspaceItems.length
+              ? Math.min(uploadedItems.length, Math.max(Math.ceil(effectiveLimit / 2), effectiveLimit - workspaceItems.length))
+              : effectiveLimit;
+            return [...uploadedItems.slice(0, uploadCap), ...workspaceItems.slice(0, effectiveLimit - uploadCap)];
+          })();
+        return json(res, 200, { items });
       }
       if (url.pathname === '/api/super-agent/file-content' && (req.method === 'GET' || (req.method === 'HEAD' && url.searchParams.get('raw') === '1'))) {
         const authorityDir = (store.workspaceStore ?? store).directory;
@@ -1172,14 +1339,18 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
             }
             const start = range?.start ?? 0;
             const end = range?.end ?? file.sizeBytes - 1;
+            const isDownload = url.searchParams.get('download') === '1';
+            const isInlinePassiveMedia = !isDownload
+              && (/^(?:video|audio)\//.test(file.mimeType) || (/^image\//.test(file.mimeType) && file.mimeType !== 'image/svg+xml'));
             res.writeHead(range ? 206 : 200, {
               'Content-Type': file.mimeType,
               'Content-Length': end - start + 1,
               'Accept-Ranges': 'bytes',
               ...(range ? { 'Content-Range': `bytes ${start}-${end}/${file.sizeBytes}` } : {}),
+              ...(isDownload ? { 'Content-Disposition': attachmentDisposition(path.posix.basename(file.path)) } : {}),
               'Cache-Control': 'no-store',
               'X-Content-Type-Options': 'nosniff',
-              'Content-Security-Policy': "default-src 'none'; sandbox",
+              ...(isInlinePassiveMedia ? {} : { 'Content-Security-Policy': "default-src 'none'; sandbox" }),
             });
             if (req.method === 'HEAD' || !file.sizeBytes) res.end();
             else await pipeline(file.handle.createReadStream({ start, end }), res).catch(() => res.destroy());
@@ -1198,7 +1369,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
             ...await workspaceFileMetadata(file),
             sizeBytes: file.sizeBytes,
             mimeType: file.mimeType,
-            previewUrl: `/motion-api/super-agent/file-content?${previewParams.toString()}`,
+            previewUrl: `${SUPER_AGENT_API}/file-content?${previewParams.toString()}`,
           });
         } finally {
           await file.handle.close();
@@ -1221,8 +1392,22 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           return json(res, 200, await superAgent.listWithExternal());
         }
         if (req.method === 'POST') {
-          const data = req.headers['content-type']?.includes('application/json') ? await input(req, 64 * 1024) : {};
-          return json(res, 200, { conversation: await superAgent.create(data) });
+          // A first message may ride along, sized like a turn request (OPEND-6641).
+          const data = req.headers['content-type']?.includes('application/json') ? await input(req, 512 * 1024) : {};
+          try {
+            const { turn, ...createInput } = data;
+            // `turnStarted` lets a client tell this server from one that ignores `turn` during a rolling deploy.
+            return json(res, 200, turn
+              ? { conversation: await superAgent.createAndStart(createInput, turn, superAgentRuntime()), turnStarted: true }
+              : { conversation: await superAgent.create(createInput) });
+          } catch (error) {
+            const status = typeof (error as { status?: unknown })?.status === 'number' ? (error as { status: number }).status : undefined;
+            const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : undefined;
+            if (status && status >= 400 && status <= 599) {
+              return json(res, status, { ...(code ? { code } : {}), error: (error as Error).message });
+            }
+            throw error;
+          }
         }
       }
       const saExternalDismiss = url.pathname.match(/^\/api\/super-agent\/external-tasks\/(game)\/([^/]+)\/dismiss$/);
@@ -1273,8 +1458,9 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           const saved = await superAgent.saveAnnotationImage(chatId, Buffer.from(matched[1], 'base64'));
           return json(res, 200, {
             id: saved.id,
-            screenshotUrl: `/motion-api/super-agent/chats/${encodeURIComponent(chatId)}/annotations/${saved.filename}`,
-            screenshotPath: saved.path,
+            screenshotUrl: `${SUPER_AGENT_API}/chats/${encodeURIComponent(chatId)}/annotations/${saved.filename}`,
+            // Only where the Agent runs on this machine and can open the file by its path.
+            ...(saved.path ? { screenshotPath: saved.path } : {}),
           });
         }
         if (filename && req.method === 'GET') {
@@ -1296,8 +1482,9 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           const saved = await superAgent.savePreviewAnnotationImage(sessionId, Buffer.from(matched[1], 'base64'));
           return json(res, 200, {
             id: saved.id,
-            screenshotUrl: `/motion-api/super-agent/preview-annotations/${encodeURIComponent(sessionId)}/${saved.filename}`,
-            screenshotPath: saved.path,
+            screenshotUrl: `${SUPER_AGENT_API}/preview-annotations/${encodeURIComponent(sessionId)}/${saved.filename}`,
+            // Only where the Agent runs on this machine and can open the file by its path.
+            ...(saved.path ? { screenshotPath: saved.path } : {}),
           });
         }
         if (filename && req.method === 'GET') {
@@ -1313,6 +1500,10 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         const [, chatId] = saPreviewSnapshot;
         await superAgent.get(chatId);
         if (req.method !== 'POST') return json(res, 405, { error: 'Unsupported Super Agent snapshot request' });
+        // The cloud service has no browser to take the screenshot; the annotation is sent without one (OPEND-6095).
+        if (deploymentMode() === 'cloud') {
+          return json(res, 501, { error: 'This game cannot be captured in the cloud. Your selection and note are sent without a screenshot.' });
+        }
         if (!context.runtimeRoot) throw new Error('浏览器服务尚未就绪');
         const data = await input(req);
         const rawPath = typeof data.path === 'string' ? data.path.trim() : '';
@@ -1337,8 +1528,12 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         const [, rawId, rawQueueId, action] = saQueue;
         const id = decodeURIComponent(rawId);
         const queueId = rawQueueId ? decodeURIComponent(rawQueueId) : undefined;
+        await superAgent.resumePilot(id, superAgentRuntime());
         if (!queueId && req.method === 'POST') {
-          return json(res, 200, { conversation: await superAgent.enqueueMessage(id, await input(req, 512 * 1024)) });
+          const payload = await input(req, 512 * 1024);
+          return json(res, 200, {
+            conversation: await superAgent.start(id, { ...payload, followUpBehavior: 'queue' }, superAgentRuntime()),
+          });
         }
         if (queueId && !action) {
           if (req.method === 'PATCH') {
@@ -1350,11 +1545,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         }
         if (queueId && action === 'send' && req.method === 'POST') {
           return json(res, 200, {
-            conversation: await superAgent.sendQueuedMessageNow(id, queueId, {
-              origin: originUrl,
-              phase1: () => ensurePhase1(store, context, originUrl),
-              runtimeRoot: context.runtimeRoot,
-            }),
+            conversation: await superAgent.sendQueuedMessageNow(id, queueId, superAgentRuntime()),
           });
         }
         return json(res, 405, { error: 'Unsupported Super Agent queue request' });
@@ -1363,13 +1554,15 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         const data = await input(req, 128 * 1024);
         return json(res, 200, await superAgent.recordFeedback(data));
       }
-      const saChat = url.pathname.match(/^\/api\/super-agent\/chats\/([^/]+)(?:\/(events|turn|stop|approve|compact|export))?$/);
+      const saChat = url.pathname.match(/^\/api\/super-agent\/chats\/([^/]+)(?:\/(events|turn|stop|approve|compact|export|model))?$/);
       if (saChat) {
         const [, id, action] = saChat;
+        // A cloud turn left running by a restart is picked up by the first request for its conversation.
+        await superAgent.resumePilot(id, superAgentRuntime());
         if (!action) {
           if (req.method === 'GET') return json(res, 200, { conversation: await superAgent.get(id) });
           if (req.method === 'PATCH') return json(res, 200, { conversation: await superAgent.update(id, await input(req, 64 * 1024)) });
-          if (req.method === 'DELETE') { await superAgent.remove(id); return json(res, 200, { deleted: true }); }
+          if (req.method === 'DELETE') { await superAgent.remove(id, pilotAccess); return json(res, 200, { deleted: true }); }
         }
         if (action === 'events' && req.method === 'GET') { await superAgent.subscribe(id, res); return; }
         if (action === 'export' && req.method === 'GET') {
@@ -1387,11 +1580,12 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           const data = req.headers['content-type']?.includes('application/json') ? await input(req, 512 * 1024) : {};
           if (action === 'turn') {
             return json(res, 200, {
-              conversation: await superAgent.start(id, data, {
-                origin: originUrl,
-                phase1: () => ensurePhase1(store, context, originUrl),
-                runtimeRoot: context.runtimeRoot,
-              }),
+              conversation: await superAgent.start(id, data, superAgentRuntime()),
+            });
+          }
+          if (action === 'model') {
+            return json(res, 200, {
+              conversation: await superAgent.switchModel(id, data, superAgentRuntime()),
             });
           }
           if (action === 'stop') return json(res, 200, { conversation: await superAgent.stop(id, undefined, 'cancelled', { userCancelled: true }) });
@@ -1429,7 +1623,8 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       const localPreviewUrl = host && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host)
         ? context.localGamePreview
         : undefined;
-      if (await gameHttp(req, res, url, (store.workspaceStore ?? store).directory, input, context.runtimeRoot, { localPreviewUrl })) return;
+      const gameUrl = originalUrl.pathname.startsWith('/motion-api/games') ? originalUrl : url;
+      if (await gameHttp(req, res, gameUrl, (store.workspaceStore ?? store).directory, input, context.runtimeRoot, { localPreviewUrl })) return;
     }
     if (motionRequest && url.pathname.startsWith('/api/design/') && await designHttp(req, res, url, (store.workspaceStore ?? store).directory, new URL(editorUrl).origin, input, ref => new AssetLibrary(store.workspaceStore ?? store).resolve(ref))) return;
     if (motionRequest && ['/api/diagnostics', '/api/diagnostics/events'].includes(url.pathname)) {
@@ -1562,6 +1757,18 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
     }
     if (motionRequest && url.pathname === '/api/phase1/call' && req.method === 'POST') {
       const data = await input(req);
+      // Local Super Agent turns never reach this route: `superAgentRuntimeFor(...).phase1()` and the
+      // loopback MCP server it hands to the Agent CLI both call the in-process phase-1 service, so the
+      // Agent keeps writing while it holds the turn. Every request that arrives here is a Studio window
+      // or an external MCP bridge (`mcp.ts` calling /motion-api/phase1/call), and those obey the same
+      // soft lock the cloud phase-1 bridge enforces (OPEND-6424).
+      const toolName = phase1MotionToolName(data.name);
+      const argsObj = phase1MotionToolArguments(data.arguments);
+      if (isPhase1MotionWriteTool(toolName, argsObj)) {
+        const targetProjectId = phase1MotionWriteProjectId(toolName, argsObj, store.projectId);
+        const activeAgentTurn = superAgentConversations(store, context.tracking).findActiveMotionProjectTurn(targetProjectId);
+        if (activeAgentTurn) return json(res, 409, projectAgentActiveBody(activeAgentTurn, phase1MotionWriteMessage(argsObj)));
+      }
       try {
         // Preserve metadata only across the local RPC bridge; public HTTP and WebMCP do not record it.
         const rpcBridge = validHostContext(data.trackingHost) && uuid.test(data.trackingContext);
@@ -1574,6 +1781,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         const { error_code, invalid_field, validation_rule } = toolFailureFields(error);
         const settingsHandoff = (error as { settingsHandoff?: unknown })?.settingsHandoff;
         const codexRecovery = (error as { codexRecovery?: unknown })?.codexRecovery;
+        const degradedVisual = extractDegradedVisualErrorFields(error);
         const availableAnimations = (error as { availableAnimations?: string[] })?.availableAnimations;
         const expectedSchema = (error as { expectedSchema?: unknown })?.expectedSchema;
         const requiredLockFields = (error as { requiredLockFields?: unknown })?.requiredLockFields;
@@ -1612,13 +1820,14 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           ...(invalid_field ? { invalid_field, validation_rule } : {}),
           ...(settingsHandoff ? { settingsHandoff } : {}),
           ...(codexRecovery ? { codexRecovery } : {}),
+          ...(degradedVisual ?? {}),
           applied: (error as any)?.applied === false || /^(OPENDESIGN_SIGN_IN_REQUIRED|CODEX_IMAGE_CIRCUIT_OPEN|ACCOUNT_NOT_ENTITLED|ACCOUNT_SIGNED_OUT|NATIVE_RUNTIME_NOT_READY|ASSET_MEDIA_RUNTIME_NOT_READY|OPTIONS_INVALID|INVALID_|GAME_|VERSION_CONFLICT|VERSION_NOT_RESTORABLE|VERSION_NOT_FOUND|PROJECT_NOT_|PROJECT_SESSION_|PROJECT_TRASHED|PROJECT_VALIDATION_FAILED|REQUEST_ID_CONFLICT|REQUEST_IN_PROGRESS|SESSION_NOT_FOUND|MCP_TOOL_NOT_EXPOSED|EXPORT_NOT_|TEMPLATE_NOT_|WORK_CLOSED|WORK_VERSION_MISMATCH|WORK_GENERATION_UNTRACKED|WORK_ID_CONFLICT|WORK_NOT_FOUND|GENERATION_CONTENT_UNCHANGED|GENERATION_ARTIFACT_INVALID|DUPLICATE_ITEM_ID|ITEM_ID_CONFLICT|DUPLICATE_FILE_PATH|CONFLICTING_FILE_PATHS|SOURCE_BATCH_TOO_LARGE|REVIEW_VERSION_MISMATCH|REVIEW_OBJECT_MISMATCH|PREVIEW_TARGET_MISMATCH|DESTRUCTIVE_DELETE_NOT_ALLOWED|UNKNOWN_STUDIO_ACTION|VERSIONING_NOT_SUPPORTED)(?::|$)/.test(error_code !== 'TOOL_FAILED' ? error_code : message) ? false : 'unknown' });
       }
     }
     if (req.method === 'GET' && ['/api/integration', '/connect/guide', '/connect/config'].includes(url.pathname)) {
       const address = new URL(editorUrl);
       const mcpGateway = mcpHttpFor(store);
-      const kernelMode = resolveDefaultV2KernelMode(process.env);
+      const kernelMode = serverKernelMode();
       const isV2 = kernelMode === 'v2';
       const automationEnabled = isV2 && isAutomationEnabled();
       const legacyMcpTools = releaseRegistry.profile === 'opendesign' ? mcpRegistry('phase1').tools : mcpTools;
@@ -1633,9 +1842,15 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           mcpProfile: isV2 ? 'opendesign' : 'phase1',
           name: isV2 ? 'OpenDesign' : 'OpenMotion', version: VERSION, previewUrl: address.origin, dataDirectory: store.directory,
           transport: { type: 'stdio', command: process.execPath, args: ['--experimental-strip-types', path.join(pluginRoot, 'mcp.ts')], cwd: pluginRoot,
-            env: { MOTION_DATA_DIR: store.directory, PORT: address.port || '80', OPENDESIGN_MCP_KERNEL: kernelMode, ...(automationEnabled && process.env.OPENDESIGN_ENABLE_AUTOMATION ? { OPENDESIGN_ENABLE_AUTOMATION: process.env.OPENDESIGN_ENABLE_AUTOMATION } : {}), MOTION_TEMPLATE_SOURCE: templateCatalogFor(store.directory).source, ...Object.fromEntries(['MOTION_TEMPLATE_ENV', 'MOTION_TEMPLATE_RESOURCE_ID', 'MOTION_TEMPLATE_LOCALE', 'MOTION_BROWSER_PATH', 'HYPERFRAMES_BROWSER_PATH', 'HYPERFRAMES_FFMPEG_PATH', 'HYPERFRAMES_FFPROBE_PATH', 'FFMPEG_PATH', 'FFPROBE_PATH'].filter(key => process.env[key]).map(key => [key, process.env[key]!])) } },
+            env: {
+              OPENDESIGN_MCP_KERNEL: kernelMode,
+              ...(automationEnabled && process.env.OPENDESIGN_ENABLE_AUTOMATION ? { OPENDESIGN_ENABLE_AUTOMATION: process.env.OPENDESIGN_ENABLE_AUTOMATION } : {}),
+              ...RuntimeEnv.childEnv({ dataDir: store.directory, port: address.port || '80', templateSource: templateCatalogFor(store.directory).source,
+                templateEnv: runtimeEnv.get('templateEnv'), templateResourceId: runtimeEnv.get('templateResourceId'), templateLocale: runtimeEnv.get('templateLocale'), browserPath: runtimeEnv.get('browserPath') }),
+              ...Object.fromEntries(['HYPERFRAMES_BROWSER_PATH', 'HYPERFRAMES_FFMPEG_PATH', 'HYPERFRAMES_FFPROBE_PATH', 'FFMPEG_PATH', 'FFPROBE_PATH'].filter(key => process.env[key]).map(key => [key, process.env[key]!])),
+            } },
           tools: activeTools.map(({ name, description }) => ({ name, description })),
-        }, process.env.MOTION_CONTAINER_NAME),
+        }, runtimeEnv.get('containerName')),
         httpTransport: {
           type: 'streamable-http',
           url: `${publicOrigin}${MCP_HTTP_PATH}`,
@@ -1676,6 +1891,11 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
     if (url.pathname === '/api/studio' && req.method === 'GET') {
       if (!context.studio?.alive()) return json(res, 503, { error: 'Hyperframes Studio 尚未就绪，请重新打开预览并检查 studio.log' });
       return json(res, 200, { url: editorUrl, projectDirectory: store.projectDirectory, projectId: store.projectCatalog().activeId });
+    }
+    if (motionRequest && deploymentMode() === 'cloud' && /^\/api\/settings\/(?:agents(?:\/|$)|default-agent$)/.test(url.pathname)) {
+      // Agents installed on the server's machine are never offered in the cloud.
+      if (url.pathname === '/api/settings/agents' && req.method === 'GET') return json(res, 200, { agents: [], default: null });
+      return json(res, 403, { error: 'Local Agents are not available in the cloud', code: 'RUNTIME_NOT_AVAILABLE' });
     }
     if (motionRequest && url.pathname.startsWith('/api/settings/')) {
       const gateway = gatewayFor(store, context.tracking);
@@ -1731,37 +1951,20 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       }
       if (url.pathname === '/api/settings/account' && req.method === 'GET') return json(res, 200, await gateway.account.summary(url.searchParams.get('refresh') === 'true'));
       if (url.pathname === '/api/settings/account/login' && req.method === 'POST') {
-        const attribution = await accountAttribution(req);
+        const { loginAttribution, trackingContext } = await accountAttribution(req);
         const rawHeader = req.headers['x-tracking-context'];
         const trackingToken = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader)
           ?? url.searchParams.get('tracking_context')
           ?? url.searchParams.get('context')
-          ?? attribution.trackingContext;
+          ?? (typeof trackingContext === 'string' ? trackingContext : undefined);
         const hostContext = context.tracking?.enabled() ? resolveTrackingHost(context, trackingToken) : undefined;
-        return json(res, 200, await gateway.account.login({
-          hookId: attribution.hookId,
-          entryId: attribution.entryId,
-          studioId: attribution.studioId,
-          modality: attribution.modality,
-          entryFrom: attribution.entryFrom,
-          gameId: attribution.gameId,
-          templateId: attribution.templateId,
-          ...(hostContext ? { hostContext } : {}),
-        }));
+        return json(res, 200, await gateway.account.login({ ...loginAttribution, ...(hostContext ? { hostContext } : {}) }));
       }
       if (url.pathname === '/api/settings/account/cancel' && req.method === 'POST') return json(res, 200, await gateway.account.cancel());
       if (url.pathname === '/api/settings/account/logout' && req.method === 'POST') return json(res, 200, await gateway.account.logout());
       if (url.pathname === '/api/settings/account/subscription' && req.method === 'POST') {
-        const attribution = await accountAttribution(req);
-        return json(res, 200, await gateway.account.openSubscription(undefined, {
-          hookId: attribution.hookId,
-          entryId: attribution.entryId,
-          studioId: attribution.studioId,
-          modality: attribution.modality,
-          entryFrom: attribution.entryFrom,
-          gameId: attribution.gameId,
-          templateId: attribution.templateId,
-        }));
+        const { subscriptionAttribution } = await accountAttribution(req);
+        return json(res, 200, await gateway.account.openSubscription(undefined, subscriptionAttribution));
       }
       return json(res, 404, { error: 'Settings endpoint not found' });
     }
@@ -1774,8 +1977,12 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         const refresh = url.searchParams.get('refresh') === 'true';
         const offsetParam = url.searchParams.get('offset');
         const limitParam = url.searchParams.get('limit');
+        const refCountParam = url.searchParams.get('referenceCount');
         const offset = offsetParam !== null ? Number(offsetParam) : undefined;
         const limit = limitParam !== null ? Number(limitParam) : undefined;
+        const referenceCount = refCountParam === null
+          ? undefined
+          : (/^\d+$/.test(refCountParam) ? Number.parseInt(refCountParam, 10) : Number.NaN);
         if (action === 'catalog') {
           if (refresh) await syncCapabilityRemoteConfig(store).catch(() => {});
           return json(res, 200, { capabilities: await loadCapabilityCatalog(store) });
@@ -1786,9 +1993,9 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           await capabilityDiscover(
             store,
             action === 'quote' && capabilityId
-              ? { action: 'quote', capabilityId, model: url.searchParams.get('model') ?? undefined }
+              ? { action: 'quote', capabilityId, model: url.searchParams.get('model') ?? undefined, ...(referenceCount !== undefined ? { referenceCount } : {}) }
               : capabilityId
-                ? { action: 'describe', capabilityId, refresh }
+                ? { action: 'describe', capabilityId, refresh, ...(referenceCount !== undefined ? { referenceCount } : {}) }
                 : { action: 'list', modality, includeComingSoon, refresh, ...(offset !== undefined ? { offset } : {}), ...(limit !== undefined ? { limit } : {}) },
             context.tracking,
             'gui',
@@ -1883,7 +2090,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         return json(res, 202, { job: await gateway.submit(await input(req), undefined, { entrySurface: 'studio' }) });
       }
       if (url.pathname === '/api/generations' && req.method === 'GET') {
-        const jobs = (await gateway.listJobs(url.searchParams.get('projectId') ?? undefined)).slice(0, 50);
+        const jobs = (await gateway.listJobs(url.searchParams.get('projectId') ?? undefined)).slice(0, 100);
         res.setHeader('X-Gateway-Catalog-Version', String(gateway.catalogVersion));
         return json(res, 200, { jobs });
       }
@@ -1991,12 +2198,26 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
     }
     const renameProject = motionRequest ? url.pathname.match(/^\/api\/projects\/([a-z0-9-]+)$/) : null;
     if (renameProject && req.method === 'PATCH') {
+      const activeAgentTurn = superAgentConversations(store, context.tracking).findActiveMotionProjectTurn(renameProject[1]);
+      if (activeAgentTurn) return json(res, 409, projectAgentActiveBody(activeAgentTurn, PROJECT_AGENT_ACTIVE_RENAME_MESSAGE));
       const data = await input(req);
-      return json(res, 200, await store.renameProject(renameProject[1], data.title));
+      const expectedTitle = typeof data.expectedTitle === 'string' ? data.expectedTitle : undefined;
+      const requestId = typeof data.requestId === 'string' && data.requestId.trim()
+        ? data.requestId.trim()
+        : crypto.randomUUID();
+      return json(
+        res,
+        200,
+        await store.renameProject(
+          renameProject[1],
+          data.title,
+          expectedTitle !== undefined ? { expectedTitle, requestId } : undefined,
+        ),
+      );
     }
     const poster = url.pathname.match(/^\/api\/templates\/([a-z-]+)\/poster$/);
     if (poster && req.method === 'GET') {
-      if (!templates.some(item => item.id === poster[1])) return json(res, 404, { error: '模板不存在' });
+      if (!lookupTemplate(poster[1])) return json(res, 404, { error: '模板不存在' });
       const image = await readFile(path.join(pluginRoot, 'template-library', poster[1], 'poster.jpg'));
       res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': image.length }); res.end(image); return;
     }
@@ -2006,11 +2227,18 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       const data = await input(req); revision(data.expectedRevision);
       return json(res, 200, openTemplate ? await legacyCreation(store, context, new URL(editorUrl).origin, { ...data, templateId: openTemplate[1] }) : await openProject(store, context, new URL(editorUrl).origin, data.expectedRevision, { projectId: openSaved![1] }, data.expectedProjectId));
     }
-    if (url.pathname === '/api/project/status' && req.method === 'GET') return json(res, 200, {
-      ...await store.status(), historyRestoreError: context.phase1?.restoreErrors.get(store.projectId) ?? null,
-    });
+    if (url.pathname === '/api/project/status' && req.method === 'GET') {
+      const status = await store.status();
+      return json(res, 200, {
+        ...status,
+        activeAgentTurn: superAgentConversations(store, context.tracking).findActiveMotionProjectTurn(status.projectId),
+        historyRestoreError: context.phase1?.restoreErrors.get(store.projectId) ?? null,
+      });
+    }
     if (url.pathname === '/api/project' && req.method === 'GET') return json(res, 200, await store.get());
     if (url.pathname === '/api/project' && req.method === 'PUT') {
+      const activeAgentTurn = superAgentConversations(store, context.tracking).findActiveMotionProjectTurn(store.projectId);
+      if (activeAgentTurn) return json(res, 409, projectAgentActiveBody(activeAgentTurn, PROJECT_AGENT_ACTIVE_MESSAGE));
       const data = await input(req); revision(data.expectedRevision);
       return json(res, 200, await store.writeFiles(data.expectedRevision, data.files));
     }
@@ -2062,16 +2290,20 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         || message.startsWith('ASSET_MEDIA_RUNTIME_NOT_READY:')
         ? ((error as any).code || (message.startsWith('ASSET_MEDIA_RUNTIME_NOT_READY:') ? 'ASSET_MEDIA_RUNTIME_NOT_READY' : 'NATIVE_RUNTIME_NOT_READY'))
         : undefined;
-      const status =
-        message === 'UNAUTHORIZED_FILE_ROOT'
-          ? 403
-          : message === 'CONVERSATION_NOT_FOUND'
+      const status = error instanceof CloudTurnError
+        ? error.status
+        : message === 'UNAUTHORIZED' ? 401
+        : message === 'UNAUTHORIZED_FILE_ROOT' ? 403
+        : message === 'CONVERSATION_NOT_FOUND'
         || message === 'UPLOAD_NOT_FOUND'
         || message === 'FILE_NOT_FOUND'
         || message === 'FILE_ROOT_NOT_FOUND'
           ? 404
+          : message === GAME_FILES_UNAVAILABLE || error instanceof CatalogUnavailableError
+            ? 503
           : message === 'REQUEST_ID_CONFLICT'
             || message.startsWith('REQUEST_ID_CONFLICT:')
+            || message.startsWith('PROJECT_NAME_CONFLICT:')
             || message.startsWith('REQUEST_IN_PROGRESS:')
             || error instanceof Conflict
             || Boolean(runtimeErrorCode)
@@ -2082,9 +2314,11 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         error: message,
         ...(error instanceof ToolInputError
           ? { code: error.code, invalid_field: error.invalid_field, validation_rule: error.validation_rule }
-          : structuredErrorCode === 'ACCOUNT_NOT_ENTITLED' || structuredErrorCode === 'ACCOUNT_SIGNED_OUT'
-            ? { code: structuredErrorCode }
-            : {}),
+          : message.startsWith('PROJECT_NAME_CONFLICT:')
+            ? { code: 'PROJECT_NAME_CONFLICT' }
+            : structuredErrorCode === 'ACCOUNT_NOT_ENTITLED' || structuredErrorCode === 'ACCOUNT_SIGNED_OUT'
+              ? { code: structuredErrorCode }
+              : {}),
         ...(runtimeErrorCode
           ? {
               code: runtimeErrorCode,
@@ -2094,29 +2328,53 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
               ...((error as any).details ? { runtime: (error as any).details } : {}),
             }
           : {}),
+        ...(error instanceof CloudTurnError ? { code: error.code } : {}),
       });
     }
   }
 }
 
-// The server listens on loopback unless MOTION_BIND_HOST selects a wildcard address. A container sets
+// The server listens on loopback unless APP_BIND_HOST selects a wildcard address. A container sets
 // 0.0.0.0 so its port can be published. Specific addresses are rejected: the readiness probe and the
 // URLs handed to Agents use 127.0.0.1, which only loopback and wildcard listeners answer.
 const bindHosts = ['127.0.0.1', '0.0.0.0', '::'];
 export function bindHost(environment: NodeJS.ProcessEnv = process.env) {
-  const value = environment.MOTION_BIND_HOST?.trim();
+  const value = runtimeEnv.with(environment).get('bindHost');
   if (!value) {
     return '127.0.0.1';
   }
   if (!bindHosts.includes(value)) {
-    throw new Error('MOTION_BIND_HOST 只支持 127.0.0.1、0.0.0.0 或 ::');
+    throw new Error(`${RuntimeEnv.nameOf('bindHost')} 只支持 127.0.0.1、0.0.0.0 或 ::`);
   }
   return value;
 }
 
-export async function startServer(store = sharedStore, port = Number(process.env.PORT || 4173), options: { editor?: boolean; fallbackIfPortBusy?: boolean; editorToken?: string; privateHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean> } = { editor: process.env.MOTION_HEADLESS !== '1' }) {
+export async function startServer(store = sharedStore, port = runtimeEnv.number('port', 4173), options: { editor?: boolean; fallbackIfPortBusy?: boolean; editorToken?: string; confirmPublish?: typeof confirmPublishInDesktop; privateHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean> } = { editor: runtimeEnv.get('headless') !== '1' }) {
   // Resolve the address before any child process starts, so an invalid value leaves no editor running.
   const host = bindHost();
+  const sandboxWarning = designExportSandboxWarning();
+  if (sandboxWarning) console.warn(sandboxWarning);
+  const managementTokenFile = runtimeEnv.get('mcpManagementTokenFile');
+  const mcpManagementToken = managementTokenFile
+    ? (await readFile(managementTokenFile, 'utf8').catch(() => {
+      throw new Error('Cannot read the MCP management credential file');
+    })).trim()
+    : undefined;
+  if (mcpManagementToken !== undefined && !/^[a-f0-9]{64}$/.test(mcpManagementToken)) {
+    throw new Error('The MCP management credential file must contain 64 lowercase hexadecimal characters');
+  }
+  const approvalCredentialFile = runtimeEnv.get('publishApprovalTokenFile');
+  const publishApprovalCredential = approvalCredentialFile
+    ? (await readFile(approvalCredentialFile, 'utf8').catch(() => {
+      throw new Error('Cannot read the publication approval credential file');
+    })).trim()
+    : undefined;
+  if (publishApprovalCredential !== undefined && !/^[a-f0-9]{64}$/.test(publishApprovalCredential)) {
+    throw new Error('The publication approval credential file must contain 64 lowercase hexadecimal characters');
+  }
+  if (publishApprovalCredential && [mcpManagementToken, options.editorToken].includes(publishApprovalCredential)) {
+    throw new Error('Use a distinct publication approval credential');
+  }
   await access(path.join(pluginRoot, 'studio/build/index.html')).catch(() => { throw new Error('编辑器尚未构建，请先运行 npm run build:studio。'); });
   const runtimeRoot = await ensureRuntime(store.directory, false);
   const [, , tracking] = await Promise.all([
@@ -2131,6 +2389,9 @@ export async function startServer(store = sharedStore, port = Number(process.env
     startupCommit: resolveFullAppCommit({ rootDir: pluginRoot }),
     studioPort: !port || port === 65535 ? 4174 : port + 1,
     editorToken: options.editorToken,
+    confirmPublish: options.confirmPublish,
+    mcpManagementToken,
+    publishApprovalCredential,
     tracking,
   };
   const ffmpegPromise = resolveEffectiveMediaBinaries(pluginRoot)
@@ -2147,7 +2408,7 @@ export async function startServer(store = sharedStore, port = Number(process.env
   context.ffmpegPromise = ffmpegPromise;
   store.tracking = context.tracking;
   context.launchStudio = async (directory, chosenPort) => {
-    if (!process.env.OPENMOTION_EDITOR_LOCK_FD) return startStudio(runtimeRoot, directory, path.join(store.directory, 'studio.log'), chosenPort, store.directory);
+    if (!runtimeEnv.has('editorLockFd')) return startStudio(runtimeRoot, directory, path.join(store.directory, 'studio.log'), chosenPort, store.directory);
     const probe = createServer();
     await new Promise<void>((resolve, reject) => { probe.once('error', reject); probe.listen(0, '127.0.0.1', resolve); });
     const available = (probe.address() as any).port;
@@ -2392,7 +2653,7 @@ if (isMain(import.meta.url)) {
       console.log(JSON.stringify(await editorRequest(editor, '/editor-api/preview', {}), null, 2));
     } else {
       const running = await startServer();
-      console.log(`Motion + Hyperframes Studio: http://localhost:${process.env.PORT || 4173}`);
+      console.log(`Motion + Hyperframes Studio: http://localhost:${runtimeEnv.raw('port') || 4173}`);
       let stopping = false;
       let parentWatchdog: ReturnType<typeof setInterval> | undefined;
       const stop = async () => {
@@ -2406,7 +2667,7 @@ if (isMain(import.meta.url)) {
         await running.close();
         process.exit(0);
       };
-      const parentPid = Number(process.env.MOTION_PARENT_PID || 0);
+      const parentPid = runtimeEnv.number('parentPid', 0);
       if (Number.isInteger(parentPid) && parentPid > 1 && parentPid !== process.pid) {
         parentWatchdog = setInterval(() => {
           try {

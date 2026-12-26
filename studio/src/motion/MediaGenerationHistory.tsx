@@ -2,7 +2,17 @@ import './assets.css';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { assetMediaUrl, assetVersion, type AssetReference, type LibraryAsset } from '../../../shared/asset-library';
+import {
+  assetImagePreviewUrl,
+  assetMediaUrl,
+  assetSourceLabel,
+  assetVersion,
+  DEFAULT_GALLERY_THUMBNAIL_SPEC,
+  LARGE_GALLERY_THUMBNAIL_SPEC,
+  type AssetReference,
+  type AssetThumbnailSpec,
+  type LibraryAsset,
+} from '../../../shared/asset-library';
 import type { GenerationJob, Model } from '../../../shared/gateway';
 import { useI18n } from '../i18n/I18n';
 import {
@@ -15,29 +25,56 @@ import {
 } from '../hooks/useVirtualGridRows';
 import { RemixIcon } from '../icons/RemixIcons';
 import { createMenuHandle, Menu, MenuItem, MenuRadioGroup, MenuRadioItem, SharedMenuRoot, SharedMenuTrigger } from '../components/ui/Menu';
+import { GenerationHistoryFilters, type DateFilter, type RatioFilter } from './GenerationHistoryFilters';
 import { Skeleton } from '../components/ui/Skeleton';
 import { Tooltip } from '../components/ui/Tooltip';
 import { VideoFrameThumbnail } from '../components/ui/VideoFrameThumbnail';
 import { MediaDurationBadge } from '../components/sidebar/MediaDurationBadge';
 import { AssetHoverVideo } from './AssetHoverVideo';
 import { AssetGenerationPlaceholder } from './AssetGenerationPlaceholder';
+import { hasSavedGeneration } from './assetTasks';
 import { GallerySearchField } from './GalleryFilters';
 import type { useAssetBrowser } from './AssetBrowser';
+import { reportSignInClick } from './pageTracking';
+import { buildLoginUrl } from './AccountSettings';
+import { isDesktopApp, startDesktopBrowserLogin } from '../utils/platformHost';
 import {
   dayKey,
   formatAspectTag,
   formatDayHeading,
   formatDurationShort,
+  formatJobParameterSpecs,
+  formatJobTime,
   formatResolutionTag,
   modelDisplayLabel,
+  parseRatioString,
   resolveLayoutAspect,
 } from './generationLabels';
 
-type FeedDensity = 'compact' | 'comfortable' | 'large';
+type FeedDensity = 'compact' | 'large';
+function matchesRatioFilter(aspect: number, filter: RatioFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === '1:1') return aspect >= 0.9 && aspect <= 1.12;
+  if (filter === '16:9') return aspect > 1.45;
+  if (filter === '9:16') return aspect < 0.68;
+  if (filter === '3:4') return aspect >= 0.68 && aspect < 0.9;
+  return true;
+}
+
+function matchesDateFilter(timestamp: number, filter: DateFilter): boolean {
+  if (filter === 'all') return true;
+  const now = new Date();
+  if (filter === 'today') {
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    return timestamp >= startOfToday;
+  }
+  const days = filter === '7d' ? 7 : 30;
+  return timestamp >= Date.now() - days * 86_400_000;
+}
 
 export type StreamItem =
-  | { kind: 'job'; key: string; job: GenerationJob; asset?: LibraryAsset; timestamp: number }
-  | { kind: 'asset'; key: string; asset: LibraryAsset; timestamp: number };
+  | { kind: 'job'; key: string; job: GenerationJob; timestamp: number }
+  | { kind: 'asset'; key: string; asset: LibraryAsset; timestamp: number; jobId?: string };
 
 type VirtualGenRow =
   | { kind: 'heading'; key: string; label: string; isFirstGroup: boolean }
@@ -57,12 +94,56 @@ export function resolveAssetAspect(asset: LibraryAsset): number {
   });
 }
 
-/** One aspect ratio per pending job, including its first reference's ratio as the last fallback. */
-export function resolveJobAspect(job: GenerationJob, assetsById: Map<string, LibraryAsset>): number {
+function modelDefaultAspect(job: GenerationJob, models?: readonly Model[]): number | undefined {
+  const matched = models?.find(m => m.id === job.model.id || m.modelId === job.model.modelId);
+  const candidates: unknown[] = [
+    matched?.defaults?.ratio,
+    matched?.defaults?.aspect_ratio,
+    matched?.defaults?.size,
+    matched?.defaults?.image_size,
+  ];
+  const opts = matched?.nativeOptions;
+  if (opts && typeof opts === 'object') {
+    const rec = opts as Record<string, unknown>;
+    const ratios = rec.ratios as Record<string, unknown> | undefined;
+    const sizes = rec.sizes as Record<string, unknown> | undefined;
+    const profiles = rec.imageProfiles as Record<string, unknown> | undefined;
+    const defProfile = profiles?.default as Record<string, unknown> | undefined;
+    candidates.push(defProfile?.aspect_ratio, ratios?.default, sizes?.default);
+  }
+  for (const raw of candidates) {
+    const parsed = parseRatioString(raw);
+    if (parsed) return parsed;
+  }
+  return undefined;
+}
+
+function recentOutputAspect(job: GenerationJob, assetsById: Map<string, LibraryAsset>): number | undefined {
+  let modalityFallback: number | undefined;
+  for (const asset of assetsById.values()) {
+    if (asset.modality !== job.modality) continue;
+    const version = assetVersion(asset);
+    if (!version?.width || !version?.height) continue;
+    const ratio = version.width / version.height;
+    if (version.model === job.model.id) return ratio;
+    if (modalityFallback === undefined) modalityFallback = ratio;
+  }
+  return modalityFallback;
+}
+
+/** One aspect ratio per pending job, matching explicit params, reference, model default, or recent sibling output. */
+export function resolveJobAspect(
+  job: GenerationJob,
+  assetsById: Map<string, LibraryAsset>,
+  models?: readonly Model[],
+): number {
   const reference = job.library?.references?.[0];
   const refAsset = reference ? assetsById.get(reference.assetId) : undefined;
   const refVersion = refAsset ? assetVersion(refAsset, reference?.versionId) : undefined;
-  const fallbackRatio = refVersion?.width && refVersion?.height ? refVersion.width / refVersion.height : undefined;
+  const fallbackRatio = (refVersion?.width && refVersion?.height ? refVersion.width / refVersion.height : undefined)
+    ?? modelDefaultAspect(job, models)
+    ?? recentOutputAspect(job, assetsById)
+    ?? (job.modality === 'image' ? 3 / 2 : undefined);
   return resolveLayoutAspect({
     parameters: job.parameters,
     fallbackRatio,
@@ -71,9 +152,13 @@ export function resolveJobAspect(job: GenerationJob, assetsById: Map<string, Lib
 }
 
 /** The aspect ratio a stream row packs against, shared with the card that renders it. */
-export function resolveStreamItemAspect(item: StreamItem, assetsById: Map<string, LibraryAsset>): number {
+export function resolveStreamItemAspect(
+  item: StreamItem,
+  assetsById: Map<string, LibraryAsset>,
+  models?: readonly Model[],
+): number {
   if (item.kind === 'asset') return resolveAssetAspect(item.asset);
-  return item.asset ? resolveAssetAspect(item.asset) : resolveJobAspect(item.job, assetsById);
+  return resolveJobAspect(item.job, assetsById, models);
 }
 
 const SKELETON_ASPECTS = [1, 1.77, 0.56, 1.33, 1, 0.75];
@@ -97,6 +182,8 @@ function GenerationLightbox({
   onReusePrompt,
   onUseReference,
   onUseFirstFrame,
+  onContinueFromLastFrame,
+  extendingAssetId,
   onOpenDetail,
   onDownload,
 }: {
@@ -108,7 +195,9 @@ function GenerationLightbox({
   onReusePrompt: (prompt: string) => void;
   onUseReference?: (item: { reference: AssetReference; name: string }) => void;
   onUseFirstFrame?: (item: { reference: AssetReference; name: string }) => void;
-  onOpenDetail: (asset: LibraryAsset) => void;
+  onContinueFromLastFrame?: (asset: LibraryAsset, versionId: string) => void | Promise<void>;
+  extendingAssetId?: string | null;
+  onOpenDetail: (asset: LibraryAsset, versionId: string) => void;
   onDownload?: () => void;
 }) {
   const { t } = useI18n();
@@ -162,7 +251,7 @@ function GenerationLightbox({
           <div className="om-gen-lightbox-title">
             <strong>{asset.name}</strong>
             <span className="om-muted">
-              {modelName || t(version.source === 'upload' ? 'Local upload' : 'AI generated')}
+              {modelName || t(assetSourceLabel(version.source))}
               {asset.versions.length > 1 ? ` · V${versionNum}` : ''}
               {dims ? ` · ${dims}` : ''}
               {assets.length > 1 ? ` · ${index + 1} / ${assets.length}` : ''}
@@ -175,11 +264,11 @@ function GenerationLightbox({
                 {t(zoomed ? 'Fit to screen' : 'Zoom 100%')}
               </Button>
             )}
-            <a ref={downloadRef} className="om-button" href={src} download={version.filename || asset.name} onClick={() => onDownload?.()}>
+            <a ref={downloadRef} className="om-button" href={`${src}?download=1`} download={version.filename || asset.name} onClick={() => onDownload?.()}>
               <RemixIcon name="download-2-line" size={15} />
               {t('Download')}
             </a>
-            <Button variant="plain" className="om-button" onClick={() => { onClose(); onOpenDetail(asset); }}>
+            <Button variant="plain" className="om-button" onClick={() => { onClose(); onOpenDetail(asset, version.id); }}>
               <RemixIcon name="history-line" size={15} />
               {t('Asset details')}
             </Button>
@@ -257,10 +346,49 @@ function GenerationLightbox({
                 {t('Use as first frame')}
               </Button>
             )}
+            {asset.modality === 'video' && onContinueFromLastFrame && (
+              <Button
+                variant="ghost"
+                className="om-button h-auto"
+                data-primary
+                disabled={extendingAssetId === asset.id}
+                onClick={() => { void Promise.resolve(onContinueFromLastFrame(asset, version.id)).then(() => onClose()); }}
+              >
+                <RemixIcon
+                  name={extendingAssetId === asset.id ? 'loader-4-line' : 'clapperboard-line'}
+                  size={15}
+                  className={extendingAssetId === asset.id ? 'animate-spin motion-reduce:animate-none' : undefined}
+                />
+                {t(extendingAssetId === asset.id ? 'Extracting last frame…' : 'Continue from last frame')}
+              </Button>
+            )}
           </div>
         </footer>
       </div>
     </div>
+  );
+}
+
+function GridDensityGlyph({ density }: { density: FeedDensity }) {
+  if (density === 'large') {
+    return (
+      <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        <rect x="2" y="2" width="10" height="10" rx="2" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="13" height="13" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="2.8" height="2.8" rx="0.7" />
+      <rect x="5.6" y="1.5" width="2.8" height="2.8" rx="0.7" />
+      <rect x="9.7" y="1.5" width="2.8" height="2.8" rx="0.7" />
+      <rect x="1.5" y="5.6" width="2.8" height="2.8" rx="0.7" />
+      <rect x="5.6" y="5.6" width="2.8" height="2.8" rx="0.7" />
+      <rect x="9.7" y="5.6" width="2.8" height="2.8" rx="0.7" />
+      <rect x="1.5" y="9.7" width="2.8" height="2.8" rx="0.7" />
+      <rect x="5.6" y="9.7" width="2.8" height="2.8" rx="0.7" />
+      <rect x="9.7" y="9.7" width="2.8" height="2.8" rx="0.7" />
+    </svg>
   );
 }
 
@@ -282,14 +410,18 @@ export function MediaGenerationHistory({
   placeholderJobs,
   emptyContent,
   blankCanvas = false,
+  alwaysShowHeader = false,
   onOpenDetail,
   onReusePrompt,
   onUseReference,
   onUseFirstFrame,
+  onContinueFromLastFrame,
+  extendingAssetId,
   onCancelJob,
   onViewJob,
   onRetrySave,
   onResumeJob,
+  onRetryJob,
   onDismissJob,
   onDownload,
 }: {
@@ -300,26 +432,34 @@ export function MediaGenerationHistory({
   placeholderJobs: GenerationJob[];
   emptyContent?: React.ReactNode;
   blankCanvas?: boolean;
-  onOpenDetail: (asset: LibraryAsset) => void;
+  alwaysShowHeader?: boolean;
+  onOpenDetail: (asset: LibraryAsset, versionId: string) => void;
   onReusePrompt: (prompt: string) => void;
   onUseReference?: (item: { reference: AssetReference; name: string }) => void;
   onUseFirstFrame?: (item: { reference: AssetReference; name: string }) => void;
+  onContinueFromLastFrame?: (asset: LibraryAsset, versionId: string) => void | Promise<void>;
+  extendingAssetId?: string | null;
   onCancelJob: (job: GenerationJob) => void;
   onViewJob: (job: GenerationJob) => void;
   onRetrySave?: (job: GenerationJob) => Promise<void>;
   onResumeJob?: (job: GenerationJob) => Promise<void>;
+  onRetryJob?: (job: GenerationJob) => Promise<void>;
   onDismissJob: (jobId: string) => void;
   onDownload?: () => void;
 }) {
   const { t, locale } = useI18n();
   const { query, setQuery, sort, setSort, data, stale, loading, error, page, setPage, retry } = browser;
-  const [density, setDensity] = useState<FeedDensity>('comfortable');
+  const [density, setDensity] = useState<FeedDensity>('compact');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [modelFilter, setModelFilter] = useState<string>('all');
+  const [dateFilter, setDateFilter] = useState<DateFilter>('all');
+  const [ratioFilter, setRatioFilter] = useState<RatioFilter>('all');
   const [previewId, setPreviewId] = useState<string>();
   const [lightboxAssetId, setLightboxAssetId] = useState<string | null>(null);
   const [openMenuAssetId, setOpenMenuAssetId] = useState<string | null>(null);
   const cardMenuHandle = useMemo(() => createMenuHandle<LibraryAsset>(), []);
   const [revealingJobIds, setRevealingJobIds] = useState<Set<string>>(() => new Set());
+  const [failedThumbKeys, setFailedThumbKeys] = useState<Set<string>>(() => new Set());
   const previouslyWorkingJobs = useRef<Set<string>>(new Set());
   const hoverTimer = useRef<number | undefined>(undefined);
   const firstActiveRef = useRef<HTMLElement | null>(null);
@@ -328,17 +468,48 @@ export function MediaGenerationHistory({
   const visibleJobs = page === 0 ? placeholderJobs : [];
   const assetsById = useMemo(() => new Map(assets.map(asset => [asset.id, asset])), [assets]);
 
+  const availableFilterModels = useMemo(() => {
+    const labels = new Set<string>();
+    for (const asset of assets) {
+      const name = modelDisplayLabel(models, assetVersion(asset)?.model);
+      if (name) labels.add(name);
+    }
+    for (const job of visibleJobs) {
+      const name = modelDisplayLabel(models, job.model.id, job.model.label);
+      if (name) labels.add(name);
+    }
+    if (!labels.size && models?.length) {
+      for (const model of models) {
+        if (model.modality !== modality) continue;
+        const name = modelDisplayLabel(models, model.id, model.label);
+        if (name) labels.add(name);
+      }
+    }
+    return [...labels].sort((a, b) => a.localeCompare(b));
+  }, [assets, visibleJobs, models, modality]);
+
+  useEffect(() => {
+    if (!data) return;
+    if (modelFilter !== 'all' && !availableFilterModels.includes(modelFilter)) {
+      setModelFilter('all');
+    }
+  }, [data, modelFilter, availableFilterModels]);
+
+  const activeFilterCount = (modelFilter !== 'all' ? 1 : 0) + (dateFilter !== 'all' ? 1 : 0) + (ratioFilter !== 'all' ? 1 : 0);
+  const resetLocalFilters = () => {
+    setModelFilter('all');
+    setDateFilter('all');
+    setRatioFilter('all');
+  };
+
   // Track jobs that were working/saving so we play the 600ms blur -> sharp reveal when their asset arrives.
   useEffect(() => {
     const newlyRevealed: string[] = [];
     for (const job of visibleJobs) {
       const working = job.state === 'queued' || job.state === 'running';
-      const output = job.libraryAssets?.[0];
-      const resolved = job.state === 'completed' && output ? assetsById.get(output.assetId) : undefined;
-      if (working || (job.state === 'completed' && !resolved)) {
+      if (working || (job.state === 'completed' && !hasSavedGeneration(job))) {
         previouslyWorkingJobs.current.add(job.id);
-      } else if (resolved && previouslyWorkingJobs.current.has(job.id)) {
-        previouslyWorkingJobs.current.delete(job.id);
+      } else if (hasSavedGeneration(job) && previouslyWorkingJobs.current.delete(job.id)) {
         newlyRevealed.push(job.id);
       }
     }
@@ -348,73 +519,87 @@ export function MediaGenerationHistory({
       for (const id of newlyRevealed) next.add(id);
       return next;
     });
+  }, [visibleJobs]);
+
+  useEffect(() => {
+    if (!revealingJobIds.size) return;
     const timer = window.setTimeout(() => {
-      setRevealingJobIds(prev => {
-        const next = new Set(prev);
-        for (const id of newlyRevealed) next.delete(id);
-        return next;
-      });
+      setRevealingJobIds(new Set());
     }, 650);
     return () => window.clearTimeout(timer);
-  }, [visibleJobs, assetsById]);
+  }, [revealingJobIds]);
 
-  // Build unified stream: session jobs stay on `job:id`, deduplicating their resolved asset from the library list.
-  const { groups, orderedAssets, activeCount, totalVisibleCount } = useMemo(() => {
-    const claimedAssetIds = new Set<string>();
-    const jobItems: StreamItem[] = visibleJobs.map(job => {
-      const output = job.libraryAssets?.[0];
-      const resolved = job.state === 'completed' && output ? assetsById.get(output.assetId) : undefined;
-      if (resolved) claimedAssetIds.add(resolved.id);
-      return { kind: 'job', key: `job:${job.id}`, job, asset: resolved, timestamp: job.createdAt };
-    });
+  const { groups, orderedAssets, itemIndexByKey, activeCount, totalVisibleCount } = useMemo(() => {
+    const items: StreamItem[] = [];
+    const completedByVersion = new Map<string, string>();
+    let activeCount = 0;
+    let pendingJobCount = 0;
+    for (const job of visibleJobs) {
+      if (hasSavedGeneration(job)) {
+        const primary = job.libraryAssets[0];
+        completedByVersion.set(`${primary.assetId}/${primary.versionId}`, job.id);
+      } else {
+        items.push({ kind: 'job', key: `job:${job.id}`, job, timestamp: job.createdAt });
+        pendingJobCount++;
+        if (job.state === 'queued' || job.state === 'running') activeCount++;
+      }
+    }
+    for (const asset of assets) {
+      const jobId = completedByVersion.get(`${asset.id}/${asset.currentVersionId}`);
+      items.push({ kind: 'asset', key: jobId ? `job:${jobId}` : `asset:${asset.id}`, asset, jobId, timestamp: asset.updatedAt || asset.createdAt });
+    }
 
-    const assetItems: StreamItem[] = assets
-      .filter(asset => !claimedAssetIds.has(asset.id))
-      .map(asset => ({
-        kind: 'asset',
-        key: `asset:${asset.id}`,
-        asset,
-        timestamp: asset.updatedAt || asset.createdAt,
-      }));
-
-    // Keep lightbox navigation order matching visual order.
-    const ordered: LibraryAsset[] = [];
-    for (const item of jobItems) if (item.kind === 'job' && item.asset) ordered.push(item.asset);
-    for (const item of assetItems) if (item.kind === 'asset') ordered.push(item.asset);
-
-    // Group by Day: active/session items lead the first group (or today's group); finished assets group by dayKey.
-    const dayMap = new Map<string, StreamItem[]>();
-    const pushToDay = (key: string, item: StreamItem) => {
-      const list = dayMap.get(key);
-      if (list) list.push(item);
-      else dayMap.set(key, [item]);
+    const matchesStructured = (item: StreamItem) => {
+      if (dateFilter !== 'all' && !matchesDateFilter(item.timestamp, dateFilter)) return false;
+      if (modelFilter !== 'all') {
+        const label = item.kind === 'asset'
+          ? modelDisplayLabel(models, assetVersion(item.asset)?.model)
+          : modelDisplayLabel(models, item.job.model.id, item.job.model.label);
+        if (label !== modelFilter) return false;
+      }
+      if (ratioFilter !== 'all') {
+        const aspect = resolveStreamItemAspect(item, assetsById, models);
+        if (!matchesRatioFilter(aspect, ratioFilter)) return false;
+      }
+      return true;
     };
 
-    const today = dayKey(Date.now());
-    for (const item of jobItems) pushToDay(today, item);
-    for (const item of assetItems) pushToDay(dayKey(item.timestamp), item);
+    const filteredItems = activeFilterCount > 0 ? items.filter(matchesStructured) : items;
+    const orderedAssets: LibraryAsset[] = [];
+    const itemIndexByKey = new Map<string, number>();
+    filteredItems.forEach((item, index) => {
+      itemIndexByKey.set(item.key, index);
+      if (item.kind === 'asset') orderedAssets.push(item.asset);
+    });
+    const totalVisibleCount = activeFilterCount > 0
+      ? filteredItems.length
+      : (data?.total ?? 0) + pendingJobCount;
 
-    const grouped = [...dayMap.entries()].map(([key, items]) => ({ key, items }));
-    const running = visibleJobs.filter(job => job.state === 'queued' || job.state === 'running').length;
-    const totalCount = (data?.total ?? 0) + visibleJobs.filter(job => {
-      const out = job.libraryAssets?.[0];
-      return !(job.state === 'completed' && out && assetsById.has(out.assetId));
-    }).length;
-
-    return { groups: grouped, orderedAssets: ordered, activeCount: running, totalVisibleCount: totalCount };
-  }, [visibleJobs, assets, assetsById, data?.total]);
+    // Group adjacent rows only. Reuniting nonadjacent days would reorder the server results.
+    const groups: { day: string; items: StreamItem[] }[] = [];
+    for (const item of filteredItems) {
+      const day = sort === 'name' ? '' : dayKey(item.timestamp);
+      const previous = groups.at(-1);
+      if (previous && previous.day === day) previous.items.push(item);
+      else groups.push({ day, items: [item] });
+    }
+    return { groups, orderedAssets, itemIndexByKey, activeCount, totalVisibleCount };
+  }, [visibleJobs, assets, assetsById, data?.total, sort, models, modelFilter, dateFilter, ratioFilter, activeFilterCount]);
 
   const hasJobs = visibleJobs.length > 0;
   const hasItems = groups.some(group => group.items.length > 0);
-  const hasFilters = Boolean(query);
+  const hasFilters = Boolean(query || activeFilterCount > 0);
   const canHoverPreview = active && !loading;
   const renderedCount = groups.reduce((sum, g) => sum + g.items.length, 0);
   const isFew = renderedCount > 0 && renderedCount <= 2;
+  const thumbSpec: AssetThumbnailSpec = density === 'large' || (isFew && density !== 'compact')
+    ? LARGE_GALLERY_THUMBNAIL_SPEC
+    : DEFAULT_GALLERY_THUMBNAIL_SPEC;
 
   const firstActiveJobKey = useMemo(() => {
     for (const group of groups) {
       for (const item of group.items) {
-        if (item.kind === 'job' && !item.asset && (item.job.state === 'queued' || item.job.state === 'running')) {
+        if (item.kind === 'job' && (item.job.state === 'queued' || item.job.state === 'running')) {
           return item.key;
         }
       }
@@ -446,13 +631,13 @@ export function MediaGenerationHistory({
       if (showHeading) {
         rows.push({
           kind: 'heading',
-          key: `heading:${group.key}`,
-          label: formatDayHeading(group.key, t, locale),
+          key: `heading:${group.day}:${groupIndex}`,
+          label: formatDayHeading(group.day, t, locale),
           isFirstGroup: groupIndex === 0,
         });
       }
       const packed = packJustifiedGenerationRows(
-        group.items.map(item => ({ item, aspectRatio: resolveStreamItemAspect(item, assetsById) })),
+        group.items.map(item => ({ item, aspectRatio: resolveStreamItemAspect(item, assetsById, models) })),
         virtualMetrics.containerWidth,
         targetRowHeight,
         GEN_FLOW_GAP,
@@ -461,7 +646,7 @@ export function MediaGenerationHistory({
         const rowSignature = packedRow.items.map(item => item.key).join(',') || String(rowIndex);
         rows.push({
           kind: 'cards',
-          key: `cards:${group.key}:${rowSignature}`,
+          key: `cards:${group.day}:${rowSignature}`,
           items: packedRow.items,
           estimatedHeight: packedRow.height + (modality === 'video' ? GEN_VIDEO_CAPTION_HEIGHT : 0),
           isLastRow: packedRow.isLastRow,
@@ -477,6 +662,7 @@ export function MediaGenerationHistory({
     groups,
     assets.length,
     assetsById,
+    models,
     t,
     locale,
   ]);
@@ -489,7 +675,7 @@ export function MediaGenerationHistory({
       if (row.kind !== 'cards') continue;
       let shouldPin = false;
       for (const item of row.items) {
-        const assetId = item.kind === 'asset' ? item.asset.id : item.asset?.id;
+        const assetId = item.kind === 'asset' ? item.asset.id : undefined;
         if (assetId && (assetId === openMenuAssetId || assetId === previewId)) {
           shouldPin = true;
         }
@@ -576,7 +762,14 @@ export function MediaGenerationHistory({
   const renderAssetCard = (asset: LibraryAsset, cardKey: string, revealing = false) => {
     const version = assetVersion(asset);
     if (!version) return null;
-    const src = assetMediaUrl(asset.id, version.id);
+    const fullSrc = assetMediaUrl(asset.id, version.id);
+    const thumbKey = `${asset.id}/${version.id}/${thumbSpec}`;
+    const imageSrc = failedThumbKeys.has(thumbKey)
+      ? fullSrc
+      : assetImagePreviewUrl(asset.id, version, thumbSpec);
+    const cardIndex = itemIndexByKey.get(cardKey) ?? Number.MAX_SAFE_INTEGER;
+    const eager = cardIndex < 6;
+    const fetchPriority = cardIndex < 4 ? 'high' : cardIndex >= 6 ? 'low' : undefined;
     const promptText = version.prompt?.trim();
     const transparent = asset.modality === 'image' && version.parameters?.background === 'transparent';
     const ar = resolveAssetAspect(asset);
@@ -586,7 +779,7 @@ export function MediaGenerationHistory({
     const resTag = formatResolutionTag(version.width, version.height);
     const versionNum = asset.versions.findIndex(item => item.id === asset.currentVersionId) + 1;
     const metaParts = [
-      modelName || t(version.source === 'upload' ? 'Local upload' : 'AI generated'),
+      modelName || t(assetSourceLabel(version.source)),
       ratioTag,
       durTag,
       resTag,
@@ -618,24 +811,50 @@ export function MediaGenerationHistory({
           >
             {asset.modality === 'video' ? (
               <>
-                <VideoFrameThumbnail src={src} fallbackLabel={t('Preview unavailable')} />
-                {canHoverPreview && previewId === asset.id && <AssetHoverVideo src={src} />}
+                <VideoFrameThumbnail src={fullSrc} fallbackLabel={t('Preview unavailable')} />
+                {canHoverPreview && previewId === asset.id && <AssetHoverVideo src={fullSrc} />}
                 <MediaDurationBadge duration={version.duration} className="absolute top-2 left-2" />
               </>
             ) : (
               <img
-                src={src}
+                src={imageSrc}
                 alt={asset.name}
                 width={version.width}
                 height={version.height}
-                loading="lazy"
+                loading={eager ? 'eager' : 'lazy'}
+                fetchPriority={fetchPriority}
                 decoding="async"
                 className={transparent ? 'motion-color-checkerboard' : undefined}
+                onError={imageSrc !== fullSrc ? () => {
+                  setFailedThumbKeys(current => {
+                    if (current.has(thumbKey)) return current;
+                    const next = new Set(current);
+                    next.add(thumbKey);
+                    return next;
+                  });
+                } : undefined}
               />
             )}
           </Button>
 
           <div className="om-gen-card-top">
+            {asset.modality === 'video' && onContinueFromLastFrame && (
+              <Tooltip label={t('Continue from last frame')} wrap>
+                <Button
+                  variant="plain"
+                  className="om-gen-icon-pill"
+                  aria-label={t('Continue from last frame')}
+                  disabled={extendingAssetId === asset.id}
+                  onClick={() => { void onContinueFromLastFrame(asset, version.id); }}
+                >
+                  <RemixIcon
+                    name={extendingAssetId === asset.id ? 'loader-4-line' : 'clapperboard-line'}
+                    size={14}
+                    className={extendingAssetId === asset.id ? 'animate-spin motion-reduce:animate-none' : undefined}
+                  />
+                </Button>
+              </Tooltip>
+            )}
             {asset.modality === 'image' && (
               <Tooltip label={t('Zoom preview')} wrap>
                 <Button variant="plain" className="om-gen-icon-pill" aria-label={t('Zoom preview')} onClick={() => setLightboxAssetId(asset.id)}>
@@ -644,7 +863,7 @@ export function MediaGenerationHistory({
               </Tooltip>
             )}
             <Tooltip label={t('Download')} wrap>
-              <a className="om-gen-icon-pill" href={src} download={version.filename || asset.name} aria-label={t('Download')} onClick={() => onDownload?.()}>
+              <a className="om-gen-icon-pill" href={`${fullSrc}?download=1`} download={version.filename || asset.name} aria-label={t('Download')} onClick={() => onDownload?.()}>
                 <RemixIcon name="download-2-line" size={14} />
               </a>
             </Tooltip>
@@ -664,6 +883,16 @@ export function MediaGenerationHistory({
               <Tooltip label={promptText || asset.name} wrap>
                 <span className="om-gen-image-prompt">{promptText || asset.name}</span>
               </Tooltip>
+              {onUseFirstFrame && (
+                <Button
+                  variant="plain"
+                  className="om-gen-animate-pill"
+                  onClick={() => onUseFirstFrame({ reference: { assetId: asset.id, versionId: version.id }, name: asset.name })}
+                >
+                  <RemixIcon name="film-line" size={12} />
+                  <span>{t('Image to video')}</span>
+                </Button>
+              )}
             </div>
           )}
         </div>
@@ -681,14 +910,15 @@ export function MediaGenerationHistory({
   };
 
   const renderJobCard = (item: Extract<StreamItem, { kind: 'job' }>) => {
-    const { job, asset, key } = item;
-    if (asset) {
-      return renderAssetCard(asset, key, revealingJobIds.has(job.id));
-    }
-    const ar = resolveJobAspect(job, assetsById);
+    const { job, key } = item;
+    const ar = resolveJobAspect(job, assetsById, models);
     const modelName = modelDisplayLabel(models, job.model.id, job.model.label);
-    const ratioTag = formatAspectTag(undefined, undefined, job.parameters);
-    const metaParts = [modelName || job.model.label, ratioTag].filter(Boolean);
+    const metaParts = [
+      modelName || job.model.label,
+      ...formatJobParameterSpecs(job.parameters),
+      formatJobTime(job.createdAt),
+    ].filter(Boolean);
+    const taskTitle = job.prompt?.trim() || modelName || job.model.label;
     const captureRef = key === firstActiveJobKey;
 
     return (
@@ -705,19 +935,23 @@ export function MediaGenerationHistory({
             job={job}
             variant="overlay"
             active={active}
+            showTaskInfo={modality !== 'video'}
             models={models}
+            pageName="creative_studio"
+            studioId={modality === 'video' ? 'cinema' : 'design'}
             onCancel={onCancelJob}
             onView={onViewJob}
             onRetrySave={onRetrySave}
             onResume={onResumeJob}
+            onRetryJob={onRetryJob}
             onReusePrompt={onReusePrompt}
             onDismiss={onDismissJob}
           />
         </div>
         {modality === 'video' && (
           <div className="om-gen-caption">
-            <Tooltip label={job.prompt || modelName || job.model.label} wrap>
-              <strong>{job.prompt || modelName || job.model.label}</strong>
+            <Tooltip label={taskTitle} wrap>
+              <strong>{taskTitle}</strong>
             </Tooltip>
             <span className="om-muted">{metaParts.join(' · ')}</span>
           </div>
@@ -744,15 +978,24 @@ export function MediaGenerationHistory({
           onReusePrompt={onReusePrompt}
           onUseReference={onUseReference}
           onUseFirstFrame={onUseFirstFrame}
+          onContinueFromLastFrame={onContinueFromLastFrame}
+          extendingAssetId={extendingAssetId}
           onOpenDetail={onOpenDetail}
           onDownload={onDownload}
         />
       )}
 
-      {!blankCanvas && (
+      {(!blankCanvas || alwaysShowHeader) && (
         <header className="om-gen-header">
           <div className="om-gen-header-meta">
-            <span className="om-gen-count">{t('{count} assets', { count: totalVisibleCount })}</span>
+            {alwaysShowHeader ? (
+              <>
+                <span className="om-gen-title">{t('Gallery')}</span>
+                <span className="om-gen-count-pill">{totalVisibleCount}</span>
+              </>
+            ) : (
+              <span className="om-gen-count">{t('{count} assets', { count: totalVisibleCount })}</span>
+            )}
             {activeCount > 0 && (
               <Button variant="plain" className="om-gen-active-pill" onClick={scrollToActive}>
                 <span className="om-gen-active-dot" aria-hidden="true" />
@@ -760,7 +1003,7 @@ export function MediaGenerationHistory({
               </Button>
             )}
             {hasFilters && (
-              <Button variant="plain" className="om-nav-item" onClick={() => { setQuery(''); setSearchOpen(false); }}>
+              <Button variant="plain" className="om-nav-item" onClick={() => { setQuery(''); setSearchOpen(false); resetLocalFilters(); }}>
                 {t('Clear filters')}
               </Button>
             )}
@@ -777,14 +1020,19 @@ export function MediaGenerationHistory({
             ) : (
               <Tooltip label={t('Search assets')} wrap>
                 <IconButton
-                  variant="plain"
-                  className="om-nav-item om-gen-tool-icon"
+                  variant="ghost"
+                  size="lg"
                   aria-label={t('Search assets')}
                   icon={<RemixIcon name="search-line" size={15} />}
                   onClick={() => setSearchOpen(true)}
                 />
               </Tooltip>
             )}
+
+            <GenerationHistoryFilters
+              {...{ availableFilterModels, modelFilter, dateFilter, ratioFilter, activeFilterCount,
+                setModelFilter, setDateFilter, setRatioFilter, resetLocalFilters }}
+            />
 
             <Menu
               modal={false}
@@ -807,28 +1055,50 @@ export function MediaGenerationHistory({
 
             <div className="om-choice-tabs om-gen-view-scale" role="group" aria-label={t('Preview size')}>
               {([
-                ['compact', 'S'],
-                ['comfortable', 'M'],
-                ['large', 'L'],
-              ] as const).map(([value, label]) => (
-                <Button
-                  key={value}
-                  variant="plain"
-                  className="om-nav-item"
-                  aria-pressed={density === value}
-                  aria-label={t(value === 'compact' ? 'Compact grid' : value === 'comfortable' ? 'Medium grid' : 'Large preview')}
-                  onClick={() => setDensity(value)}
-                >
-                  {label}
-                </Button>
+                ['compact', 'Compact grid'],
+                ['large', 'Large preview'],
+              ] as const).map(([value, ariaKey]) => (
+                <Tooltip key={value} label={t(ariaKey)} wrap>
+                  <Button
+                    variant="plain"
+                    className="om-nav-item om-gen-scale-glyph"
+                    aria-pressed={density === value}
+                    aria-label={t(ariaKey)}
+                    onClick={() => setDensity(value)}
+                  >
+                    <GridDensityGlyph density={value} />
+                  </Button>
+                </Tooltip>
               ))}
             </div>
           </div>
         </header>
       )}
 
-      <div className="om-asset-results" aria-busy={loading} inert={stale && !error}>
-        {error && !hasJobs ? (
+      <div className="om-asset-results" aria-busy={loading} inert={stale && !error && !browser.authRequired}>
+        {browser.authRequired && !hasJobs ? (
+          <div className="om-empty om-asset-empty" data-guest-auth-guide="true">
+            <RemixIcon name="lock-line" size={32} />
+            <h2 className="om-subtitle">{t('Sign in to view your assets')}</h2>
+            <p className="om-muted">{t('Sign in with OpenDesign to view, upload, and manage your personal asset library.')}</p>
+            <Button
+              variant="ghost"
+              className="om-button h-auto"
+              data-primary
+              onClick={() => {
+                const loginUrl = buildLoginUrl(undefined, reportSignInClick('assets_empty', 'assets_library'));
+                if (isDesktopApp()) {
+                  void startDesktopBrowserLogin({ loginUrl });
+                  return;
+                }
+                window.location.assign(loginUrl);
+              }}
+            >
+              <RemixIcon name="login-box-line" size={16} />
+              {t('Sign in with OpenDesign')}
+            </Button>
+          </div>
+        ) : error && !hasJobs ? (
           <div className="om-empty">
             <RemixIcon name="error-warning-line" size={32} />
             <p>{t('Could not load assets')}</p>
@@ -850,7 +1120,7 @@ export function MediaGenerationHistory({
             <h2 className="om-subtitle">{t(hasFilters ? 'No matching assets' : 'Your next idea starts here')}</h2>
             <p className="om-muted">{t('Upload your own media or create an image, video or audio asset.')}</p>
             {hasFilters && (
-              <Button variant="ghost" className="om-button h-auto" onClick={() => { setQuery(''); }}>
+              <Button variant="ghost" className="om-button h-auto" onClick={() => { setQuery(''); resetLocalFilters(); }}>
                 {t('Clear filters')}
               </Button>
             )}
@@ -886,7 +1156,7 @@ export function MediaGenerationHistory({
                         <div className="om-gen-flow" data-justified-full={!row.isLastRow ? 'true' : undefined}>
                           {row.items.map(item => item.kind === 'job'
                             ? renderJobCard(item)
-                            : renderAssetCard(item.asset, item.key))}
+                            : renderAssetCard(item.asset, item.key, Boolean(item.jobId && revealingJobIds.has(item.jobId))))}
                         </div>
                       )}
                     </div>
@@ -895,15 +1165,15 @@ export function MediaGenerationHistory({
               </div>
             ) : (
               <div ref={virtualMetrics.containerRef} className="om-gen-stream">
-                {!virtualRows.pending && groups.map(group => (
-                  <section key={group.key} className="om-gen-day-group" aria-label={formatDayHeading(group.key, t, locale)}>
-                    {(groups.length > 1 || assets.length > 0) && (
-                      <h3 className="om-gen-day-heading om-eyebrow">{formatDayHeading(group.key, t, locale)}</h3>
+                {!virtualRows.pending && groups.map((group, index) => (
+                  <section key={`${group.day}:${index}`} className="om-gen-day-group" aria-label={formatDayHeading(group.day, t, locale)}>
+                    {group.day && (groups.length > 1 || assets.length > 0) && (
+                      <h3 className="om-gen-day-heading om-eyebrow">{formatDayHeading(group.day, t, locale)}</h3>
                     )}
                     <div className="om-gen-flow">
                       {group.items.map(item => item.kind === 'job'
                         ? renderJobCard(item)
-                        : renderAssetCard(item.asset, item.key))}
+                        : renderAssetCard(item.asset, item.key, Boolean(item.jobId && revealingJobIds.has(item.jobId))))}
                     </div>
                   </section>
                 ))}
@@ -961,7 +1231,15 @@ export function MediaGenerationHistory({
                   {t('Use as first frame')}
                 </MenuItem>
               )}
-              <MenuItem icon={<RemixIcon name="history-line" size={14} />} onClick={() => onOpenDetail(asset)}>
+              {asset.modality === 'video' && onContinueFromLastFrame && (
+                <MenuItem
+                  icon={<RemixIcon name="clapperboard-line" size={14} />}
+                  onClick={() => { void onContinueFromLastFrame(asset, version.id); }}
+                >
+                  {t('Continue from last frame')}
+                </MenuItem>
+              )}
+              <MenuItem icon={<RemixIcon name="history-line" size={14} />} onClick={() => onOpenDetail(asset, version.id)}>
                 {t('Asset details')}
               </MenuItem>
             </>

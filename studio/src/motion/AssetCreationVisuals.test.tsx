@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GenerationJob } from '../../../shared/gateway';
 import { AssetGenerationCard } from './AssetCreationVisuals';
+import { AssetGenerationPlaceholder } from './AssetGenerationPlaceholder';
 vi.mock('../i18n/I18n', () => ({ useI18n: () => ({ t: (text: string) => text }) }));
 let root: Root, container: HTMLDivElement;
 const cancel = vi.fn(), view = vi.fn();
@@ -54,6 +55,27 @@ it('shows a provider failure without a success result or automatic retry', async
   expect(container.querySelector('button')).toBeNull();
   expect(cancel).not.toHaveBeenCalled(); expect(view).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['insufficient_balance', 'Your OpenDesign balance is too low for this request.'],
+  ['quota_exceeded', 'You have used up your OpenDesign plan quota.'],
+  ['billing_past_due', 'Your OpenDesign payment is overdue.'],
+  ['rate_limited', 'Too many requests to OpenDesign.'],
+  ['upstream_timeout', 'The OpenDesign media request timed out.'],
+  ['provider_error', 'The upstream model failed while checking quota.'],
+] as const)('shows the image failure without inline failure-card gate buttons for %s', async (code, message) => {
+  const openBilling = vi.fn();
+  const job: GenerationJob = {
+    ...initial, state: 'failed', phase: 'failed', error: message,
+    model: { ...initial.model, provider: 'opendesign' },
+    result: { error: { code, outcomeUnknown: false } },
+  };
+  await act(async () => root.render(
+    <AssetGenerationPlaceholder job={job} onCancel={cancel} onView={view} onOpenBilling={openBilling} />,
+  ));
+  expect(container.querySelector('.om-placeholder-error')?.textContent).toBe(message);
+  expect(container.querySelector<HTMLButtonElement>('[data-monetization-gate]')).toBeNull();
+});
 it('distinguishes missing proxy credentials from general Codex authorization failures', async () => {
   await render({ ...initial, state: 'failed', error: 'CODEX_IMAGE_PROXY_AUTH_REQUIRED: upstream detail' });
   expect(container.textContent).toContain('select the configured proxy provider');
@@ -75,7 +97,7 @@ it('retries only saving retained outputs, disables duplicate clicks and can insp
   const job = { ...initial, state: 'failed' as const, phase: 'save_failed', savePending: true, error: 'Disk unavailable', libraryAssets: [{ assetId: 'asset', versionId: 'version' }] };
   await act(async () => root.render(<AssetGenerationCard job={job} onCancel={cancel} onView={view} onRetrySave={retrySave} />));
   expect(container.textContent).toContain('Saving needs attention');
-  expect(container.textContent).toContain('Generated files are kept locally');
+  expect(container.textContent).toContain('Retry saving without generating again.');
   const retry = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Retry saving')!;
   await act(async () => retry.click());
   expect(retry.disabled).toBe(true); expect(retrySave).toHaveBeenCalledExactlyOnceWith(job);
@@ -126,4 +148,64 @@ it('continues the original account image download with progress and guards dupli
   await act(async () => finish()); expect(button.disabled).toBe(false);
   await act(async () => root.render(<AssetGenerationCard job={{ ...job, remoteTerminal: true }} onCancel={cancel} onView={view} onResume={resume} />));
   expect(container.textContent).not.toContain('Continue download');
+});
+
+it('hides Check original task on terminal balance/entitlement failures without inline failure-card buttons', async () => {
+  const resume = vi.fn(async () => {});
+  const openBilling = vi.fn();
+  const insufficientBalanceJob: GenerationJob = {
+    ...initial,
+    model: { ...initial.model, provider: 'opendesign' },
+    state: 'failed',
+    remoteId: 'mit_csx30p8000pz9bzvx8bzy2qh',
+    remoteTerminal: true,
+    errorCode: 'insufficient_balance',
+    error: 'Your OpenDesign balance is too low for this request. Top up in OpenDesign Console, then try again.',
+    result: { error: { code: 'insufficient_balance', outcomeUnknown: false } },
+  };
+
+  await act(async () => root.render(
+    <AssetGenerationPlaceholder
+      job={insufficientBalanceJob}
+      onCancel={cancel}
+      onView={view}
+      onResume={resume}
+      onOpenBilling={openBilling}
+    />,
+  ));
+  expect(container.textContent).not.toContain('Check original task');
+  expect(container.querySelector('[data-monetization-gate]')).toBeNull();
+
+  // Even when a legacy payload omits remoteTerminal, result.error.outcomeUnknown === false still suppresses resume.
+  const legacyOutcomeKnownJob: GenerationJob = { ...insufficientBalanceJob, remoteTerminal: undefined };
+  await act(async () => root.render(
+    <AssetGenerationCard
+      job={legacyOutcomeKnownJob}
+      onCancel={cancel}
+      onView={view}
+      onResume={resume}
+      onOpenBilling={openBilling}
+    />,
+  ));
+  expect(container.textContent).not.toContain('Check original task');
+  expect(container.querySelector('[data-monetization-gate]')).toBeNull();
+
+  // Plan entitlement failure suppresses Check original task without inline upgrade button.
+  const planJob: GenerationJob = {
+    ...insufficientBalanceJob,
+    errorCode: 'tier_model_not_entitled',
+    error: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
+    result: { error: { code: 'tier_model_not_entitled', outcomeUnknown: false } },
+  };
+  await act(async () => root.render(
+    <AssetGenerationPlaceholder
+      job={planJob}
+      onCancel={cancel}
+      onView={view}
+      onResume={resume}
+      onOpenBilling={openBilling}
+    />,
+  ));
+  expect(container.textContent).not.toContain('Check original task');
+  expect(container.querySelector('[data-monetization-gate]')).toBeNull();
 });
