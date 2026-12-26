@@ -134,6 +134,22 @@ export const YEAR_END_MODAL_COPY: Record<Locale, Magi2ModalCopy> = {
     countdownPrefix: '限时',
     closeLabel: '关闭年终狂欢弹窗',
   },
+  vi: {
+    script: 'latin',
+    dialogLabel: 'Khuyến mãi cuối năm: giảm tới 60% gói đăng ký, 10 mô hình flagship không giới hạn 365 ngày',
+    eyebrow: 'Khuyến mãi cuối năm · Giảm tới 60%',
+    headline: '10 Flagship, không giới hạn 365 ngày!',
+    description: [
+      { text: 'Bao gồm Nano Banana 3, HappyWan, Seedance 2.5, Magi-2 và nhiều hơn nữa. ' },
+      { text: 'Tiết kiệm tới 60% với gói trả phí năm', strong: true },
+      { text: ' và mở khóa ' },
+      { text: '10 mô hình flagship không giới hạn tới 365 ngày', strong: true },
+      { text: '.' },
+    ],
+    cta: 'Nhận ngay ưu đãi 60%',
+    countdownPrefix: 'Trong thời gian có hạn',
+    closeLabel: 'Đóng cửa sổ khuyến mãi cuối năm',
+  },
   ja: {
     script: 'cjk',
     dialogLabel: '年末セール：サブスク最大 60% OFF、10 大フラッグシップ 365 日使い放題',

@@ -228,5 +228,28 @@
     "Snow ground": "Kar",
     "Listen": "Dinle",
     "Could not play audio preview": "Ses önizlemesi oynatılamadı"
+  },
+  "vi": {
+    "Use in chat": "Use in chat",
+    "Textures": "Textures",
+    "Featured textures": "Featured textures",
+    "Featured audio": "Featured audio",
+    "Brick": "Brick",
+    "Grass": "Grass",
+    "Wood": "Wood",
+    "Stone": "Stone",
+    "Metal": "Metal",
+    "Sand": "Sand",
+    "Asphalt": "Asphalt",
+    "UI sounds": "UI sounds",
+    "Impacts": "Impacts",
+    "Arcade": "Arcade",
+    "Sci-Fi": "Sci-Fi",
+    "RPG": "RPG",
+    "Casino": "Casino",
+    "Jingles": "Jingles",
+    "Snow ground": "Snow ground",
+    "Listen": "Listen",
+    "Could not play audio preview": "Could not play audio preview"
   }
 }

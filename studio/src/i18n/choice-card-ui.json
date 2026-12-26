@@ -118,5 +118,17 @@
     "Start with defaults:": "Varsayılan seçimlerle başla:",
     "Creative direction choices": "Yaratıcı yön seçimleri",
     "Preparing direction choices…": "Yön seçenekleri hazırlanıyor…"
+  },
+  "vi": {
+    "Confirm & start": "Confirm & start",
+    "Start with defaults": "Start with defaults",
+    "Direction confirmed": "Direction confirmed",
+    "Started with defaults": "Started with defaults",
+    "Skipped — continued in chat": "Skipped — continued in chat",
+    "Multi-select": "Multi-select",
+    "Proceed with these choices:": "Proceed with these choices:",
+    "Start with defaults:": "Start with defaults:",
+    "Creative direction choices": "Creative direction choices",
+    "Preparing direction choices…": "Preparing direction choices…"
   }
 }

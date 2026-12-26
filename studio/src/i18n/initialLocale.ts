@@ -8,6 +8,7 @@ export const LANDING_LOCALE_QUERY_PARAM = 'od_locale';
 const STUDIO_TO_LANDING_LOCALE = {
   en: 'en',
   'zh-CN': 'zh',
+  vi: 'vi',
   ja: 'ja',
   ko: 'ko',
   de: 'de',
@@ -24,6 +25,7 @@ type LandingLocale = typeof STUDIO_TO_LANDING_LOCALE[Locale];
 const LANDING_TO_STUDIO_LOCALE: Readonly<Record<LandingLocale, Locale>> = {
   en: 'en',
   zh: 'zh-CN',
+  vi: 'vi',
   ja: 'ja',
   ko: 'ko',
   de: 'de',

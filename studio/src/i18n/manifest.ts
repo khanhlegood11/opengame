@@ -1,6 +1,7 @@
 export const languages = [
   { locale: 'en', label: 'English' },
   { locale: 'zh-CN', label: '简体中文' },
+  { locale: 'vi', label: 'Tiếng Việt' },
   { locale: 'ja', label: '日本語' },
   { locale: 'ko', label: '한국어' },
   { locale: 'de', label: 'Deutsch' },
@@ -19,7 +20,7 @@ export type Translate = (message: string, values?: MessageValues, context?: stri
 export type Message = string | Partial<Record<Intl.LDMLPluralRule, string>>;
 
 export const NON_ENGLISH_LOCALES: readonly NonEnglishLocale[] = [
-  'zh-CN', 'ja', 'ko', 'de', 'fr', 'ru', 'es', 'pt-BR', 'it', 'tr',
+  'zh-CN', 'vi', 'ja', 'ko', 'de', 'fr', 'ru', 'es', 'pt-BR', 'it', 'tr',
 ];
 
 export const I18N_NAMESPACES = [

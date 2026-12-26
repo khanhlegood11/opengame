@@ -76,11 +76,7 @@ Application settings use the `APP_` prefix.
 | --- | --- | --- |
 | `OPENMOTION_PORT` | `4173` | Port on the host's `127.0.0.1` and inside the container. Both sides use the same value so returned URLs open on the host. |
 | `OPENMOTION_MEM_LIMIT` | `4g` | Container memory limit. Rendering runs Chromium and FFmpeg. |
-<<<<<<< HEAD
-| `OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT` | `1` | Lets Design Studio visual export (`pdf`, `png`, `pptx`) launch headless Chromium without its renderer sandbox. The unprivileged container cannot create that sandbox, so this deployment relies on the container itself as the isolation boundary (`no-new-privileges`, loopback-only port, one project per volume). Set it to empty to fail closed; visual export then returns `503 UNSUPPORTED`. Windows and macOS hosts always keep the sandbox. |
-=======
 | `OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT` | `0` | Keep the Chromium sandbox enabled for Design Studio visual export. Only a local Linux deployment honors an explicit `1` and logs a warning at startup. Cloud and hybrid deployments ignore this opt-out and keep serving requests. |
->>>>>>> nexu-io/main
 | `DO_NOT_TRACK` | empty | Set to `1` to disable analytics. |
 
 ## How access is restricted
@@ -131,20 +127,6 @@ profile and use a Docker host whose security policy supports the sandbox.
 
 ## Known limits
 
-<<<<<<< HEAD
-- The web browser tab inside the Studio starts Chromium with its sandbox, which
-  is not available to an unprivileged container. Video preview and export are
-  not affected.
-- Design Studio visual export (`pdf`, `png`, `pptx`) runs headless Chromium
-  without its renderer sandbox because this container cannot create one. The
-  container is the isolation boundary instead: keep the loopback-only port,
-  `no-new-privileges`, and the one-project-per-volume layout. Export still
-  renders offline - external network resources are blocked - and the response
-  reports them as `blockedExternalResources`/`warnings`. Set
-  `OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT=` empty to fail closed and accept `503`
-  from visual export.
-=======
->>>>>>> nexu-io/main
 - Linux is not a pinned native runtime target; the image uses Debian's Chromium
   and FFmpeg instead of the versions in `scripts/runtime-lock.json`.
 

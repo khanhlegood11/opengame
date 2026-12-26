@@ -108,5 +108,16 @@
     "View in Assets": "Varlıklarda görüntüle",
     "Save to Assets": "Varlıklara kaydet",
     "Could not save to Assets. Please try again.": "Varlıklara kaydedilemedi. Lütfen tekrar deneyin."
+  },
+  "vi": {
+    "Not saved to Assets": "Not saved to Assets",
+    "Saved to Assets": "Saved to Assets",
+    "Too large to save to Assets": "Too large to save to Assets",
+    "Over the Assets storage limit, not saved": "Over the Assets storage limit, not saved",
+    "Could not save to Assets": "Could not save to Assets",
+    "Saving to Assets…": "Saving to Assets…",
+    "View in Assets": "View in Assets",
+    "Save to Assets": "Save to Assets",
+    "Could not save to Assets. Please try again.": "Could not save to Assets. Please try again."
   }
 }

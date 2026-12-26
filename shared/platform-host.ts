@@ -48,6 +48,7 @@ export type DesktopMenuAction =
   | 'export-logs'
   | 'report-issue'
   | 'join-community-discord'
+  | 'join-community-feishu'
   | 'new-project'
   | 'open-mcp-connect'
   | 'open-agent-runtimes'

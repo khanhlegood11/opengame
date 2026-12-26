@@ -62,14 +62,14 @@ Once the rules are active, the rule owner issues a forwarding token for each and
 
 | Environment secret | Operator-supplied value |
 | --- | --- |
-| `OPENGAME_PRISM_MACHINE_WARP_URL`, `OPENGAME_PRISM_MACHINE_WARP_TOKEN` | Machine API gateway and its route token |
-| `OPENGAME_PRISM_FILES_WARP_URL`, `OPENGAME_PRISM_FILES_WARP_TOKEN` | File gateway and its route token for player and archive reads |
-| `OPENGAME_PRISM_CHANNEL_WARP_URL`, `OPENGAME_PRISM_CHANNEL_WARP_TOKEN` | Channel gateway and its route token for the live dev publication |
+| `APP_PRISM_MACHINE_WARP_URL`, `APP_PRISM_MACHINE_WARP_TOKEN` | Machine API gateway and its route token |
+| `APP_PRISM_FILES_WARP_URL`, `APP_PRISM_FILES_WARP_TOKEN` | File gateway and its route token for player and archive reads |
+| `APP_PRISM_CHANNEL_WARP_URL`, `APP_PRISM_CHANNEL_WARP_TOKEN` | Channel gateway and its route token for the live dev publication |
 | `PRISM_TOKEN` | Prism machine credential authorized for the required file, draft and dev operations |
-| `OPENGAME_PRISM_DEV_CHANNEL_URL` | Canonical HTTPS game directory channel JSON for `dev/default` |
-| `secrets.OPENGAME_PRISM_INTERNAL_ORIGIN` | Existing GitHub environment secret for the canonical bare HTTPS file origin. The workflow passes its value to the importer as `APP_PRISM_INTERNAL_ORIGIN`. |
-| `OPENGAME_PRISM_PLAYER_URL` | Approved player URL on that origin at `/files/<sha256>` |
-| `OPENGAME_PRISM_WORKSPACE`, `OPENGAME_PRISM_FOLDER` | Destination workspace and folder for the game archive library |
+| `APP_PRISM_DEV_CHANNEL_URL` | Canonical HTTPS game directory channel JSON for `dev/default` |
+| `secrets.APP_PRISM_INTERNAL_ORIGIN` | Existing GitHub environment secret for the canonical bare HTTPS file origin. The workflow passes its value to the importer as `APP_PRISM_INTERNAL_ORIGIN`. |
+| `APP_PRISM_PLAYER_URL` | Approved player URL on that origin at `/files/<sha256>` |
+| `APP_PRISM_WORKSPACE`, `APP_PRISM_FOLDER` | Destination workspace and folder for the game archive library |
 
 The gateway addresses carry runner traffic. The importer writes canonical file and player references into Prism cards. Keep gateway mappings, credentials, internal addresses and per-card diagnostics in private operational records. The runner needs HTTPS access to GitHub, its artifact storage, Powerformer Warp and, for legacy artifacts, the public release CDN.
 
@@ -82,7 +82,7 @@ The gateway addresses carry runner traffic. The importer writes canonical file a
 
 Existing editorial order, visibility, tags, CMS-only cards and translations missing from Git are preserved. New cards start hidden; editors choose when to list them. An explicitly withdrawn repository template is hidden. Updated playable sources reference the new package. The shared ZIP player follows the new package. Custom standalone preview URLs and editorial cover overrides remain managed in Prism. When changing the gameplay of a template with a standalone preview, update and check that preview in Prism as part of the release. The normal local startup continues to use the repository and R2. Only an internal tester who opts into `APP_PRISM_ENV=dev` needs Prism connectivity.
 
-To run the local Game Studio against the published Prism game directory, set `OPENGAME_PRISM_ENV=dev` or `prod` and set `OPENGAME_PRISM_INTERNAL_ORIGIN` to the internal Prism HTTPS origin before starting the server. The server checks the selected environment for a new publication on catalog or template access at most once a minute. It verifies and caches the exact archives referenced by the published cards in the local workspace. The corporate network is required for a cold source download. After a successful refresh, the cache retires superseded publications last used over an hour ago. It keeps archive objects referenced by either environment. Workspace games and Remix copies use normal local storage. To prepare a snapshot separately, run `node scripts/sync-prism-game-templates.ts dev /path/to/cache` and set `OPENGAME_PRISM_TEMPLATE_DIR` to the returned templates directory. Use a separate cache directory for a snapshot you want to keep pinned.
+To run the local Game Studio against the published Prism game directory, set `APP_PRISM_ENV=dev` or `prod` and set `APP_PRISM_INTERNAL_ORIGIN` to the internal Prism HTTPS origin before starting the server. The server checks the selected environment for a new publication on catalog or template access at most once a minute. It verifies and caches the exact archives referenced by the published cards in the local workspace. The corporate network is required for a cold source download. After a successful refresh, the cache retires superseded publications last used over an hour ago. It keeps archive objects referenced by either environment. Workspace games and Remix copies use normal local storage. To prepare a snapshot separately, run `node scripts/sync-prism-game-templates.ts dev /path/to/cache` and set `APP_PRISM_TEMPLATE_DIR` to the returned templates directory. Use a separate cache directory for a snapshot you want to keep pinned.
 
 ### Contribute a hosted game without Prism access
 
@@ -90,7 +90,7 @@ Use the Node version pinned in CI. A normal checkout reads the repository catalo
 
 ```sh
 node scripts/game-template-edits.ts open 3d-mahjong ../game-work
-OPENGAME_PRISM_TEMPLATE_DIR="$PWD/../game-work" npm run dev
+APP_PRISM_TEMPLATE_DIR="$PWD/../game-work" npm run dev
 ```
 
 Edit the files in `../game-work/3d-mahjong/` and refresh the preview. To contribute the change, close the preview, then run:
@@ -123,13 +123,13 @@ Once the rules are active, the rule owner issues a forwarding token for each and
 
 | Environment secret | Operator-supplied value |
 | --- | --- |
-| `OPENGAME_PRISM_MACHINE_WARP_URL`, `OPENGAME_PRISM_MACHINE_WARP_TOKEN` | Machine API gateway and its route token |
-| `OPENGAME_PRISM_FILES_WARP_URL`, `OPENGAME_PRISM_FILES_WARP_TOKEN` | File gateway and its route token for player and archive reads |
-| `OPENGAME_PRISM_CHANNEL_WARP_URL`, `OPENGAME_PRISM_CHANNEL_WARP_TOKEN` | Channel gateway and its route token for the live dev publication |
+| `APP_PRISM_MACHINE_WARP_URL`, `APP_PRISM_MACHINE_WARP_TOKEN` | Machine API gateway and its route token |
+| `APP_PRISM_FILES_WARP_URL`, `APP_PRISM_FILES_WARP_TOKEN` | File gateway and its route token for player and archive reads |
+| `APP_PRISM_CHANNEL_WARP_URL`, `APP_PRISM_CHANNEL_WARP_TOKEN` | Channel gateway and its route token for the live dev publication |
 | `PRISM_TOKEN` | Prism machine credential authorized for the required file, draft and dev operations |
-| `OPENGAME_PRISM_DEV_CHANNEL_URL` | Canonical HTTPS game directory channel JSON for `dev/default` |
-| `OPENGAME_PRISM_INTERNAL_ORIGIN`, `OPENGAME_PRISM_PLAYER_URL` | Canonical bare HTTPS file origin and approved player URL on that origin at `/files/<sha256>` |
-| `OPENGAME_PRISM_WORKSPACE`, `OPENGAME_PRISM_FOLDER` | Destination workspace and folder for the game archive library |
+| `APP_PRISM_DEV_CHANNEL_URL` | Canonical HTTPS game directory channel JSON for `dev/default` |
+| `APP_PRISM_INTERNAL_ORIGIN`, `APP_PRISM_PLAYER_URL` | Canonical bare HTTPS file origin and approved player URL on that origin at `/files/<sha256>` |
+| `APP_PRISM_WORKSPACE`, `APP_PRISM_FOLDER` | Destination workspace and folder for the game archive library |
 
 The gateway addresses carry runner traffic. The importer writes canonical file and player references into Prism cards. Keep gateway mappings, credentials, internal addresses and per-card diagnostics in private operational records. The runner needs HTTPS access to GitHub, its artifact storage, Powerformer Warp and, for legacy artifacts, the public release CDN.
 
@@ -140,9 +140,9 @@ The gateway addresses carry runner traffic. The importer writes canonical file a
 3. For an artifact failure, confirm the SHA, main staging result and artifact retention. For a gateway failure, have the Warp operator inspect the rule’s traffic audit at the run time. Check rule approval, source IP set, allowed method and path, and forwarding token expiry. For an upstream authorization failure, check the Prism credential and its workspace and folder permissions. Check the canonical player URL, file digest and archive size when file verification fails.
 4. For an interrupted publish, check the live dev head and draft for the selected commit and version. Retry the same commit and version after resolving a transient failure. The runner keeps logs and receipts only in a private temporary directory for that attempt. Recovery on a fresh runner uses Prism state. If another editor changed dev or the existing draft conflicts with the intended contents, review a fresh plan and reconcile the conflicting state before publishing. Coordinate with editors so one publication runs at a time.
 
-Existing editorial order, visibility, tags, CMS-only cards and translations missing from Git are preserved. New cards start hidden; editors choose when to list them. An explicitly withdrawn repository template is hidden. Updated playable sources reference the new package. The shared ZIP player follows the new package. Custom standalone preview URLs and editorial cover overrides remain managed in Prism. When changing the gameplay of a template with a standalone preview, update and check that preview in Prism as part of the release. The normal local startup continues to use the repository and R2. Only an internal tester who opts into `OPENGAME_PRISM_ENV=dev` needs Prism connectivity.
+Existing editorial order, visibility, tags, CMS-only cards and translations missing from Git are preserved. New cards start hidden; editors choose when to list them. An explicitly withdrawn repository template is hidden. Updated playable sources reference the new package. The shared ZIP player follows the new package. Custom standalone preview URLs and editorial cover overrides remain managed in Prism. When changing the gameplay of a template with a standalone preview, update and check that preview in Prism as part of the release. The normal local startup continues to use the repository and R2. Only an internal tester who opts into `APP_PRISM_ENV=dev` needs Prism connectivity.
 
-The corporate OpenGame server can use Prism's internal file library for migrated games. Mount the verified Prism bundle index as a read-only JSON file and set `OPENGAME_PRISM_BUNDLE_INDEX` to its path before starting the server. The file uses the same `schemaVersion: 1`, `games[id].sha256`, and `games[id].bytes` format as `templates/game-downloads.json`. Preview and Remix for those IDs use the pinned archive at `/files/<sha256>` on `OPENGAME_PRISM_INTERNAL_ORIGIN`. Other IDs follow the existing release or local source path. To roll back, mount the previous index and restart.
+The corporate OpenGame server can use Prism's internal file library for migrated games. Mount the verified Prism bundle index as a read-only JSON file and set `APP_PRISM_BUNDLE_INDEX` to its path before starting the server. The file uses the same `schemaVersion: 1`, `games[id].sha256`, and `games[id].bytes` format as `templates/game-downloads.json`. Preview and Remix for those IDs use the pinned archive at `/files/<sha256>` on `APP_PRISM_INTERNAL_ORIGIN`. Other IDs follow the existing release or local source path. To roll back, mount the previous index and restart.
 
 The checked-in `.lfsconfig` excludes LFS downloads by default. Normal clones with Git LFS installed keep pointers until you request the media. Without Git LFS installed, pointers remain ordinary text files. GitHub and local Markdown viewers load registered public README images/GIFs directly, without CMS authentication or an LFS download. Those previews require internet access. Built-in Studio templates and repository catalog source retain their local dependencies. Linked CMS references are not made available offline.
 

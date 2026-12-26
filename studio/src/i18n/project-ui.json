@@ -142,7 +142,16 @@
     "Clear project selection": "Bỏ chọn",
     "Keep at least one project outside Trash.": "Hãy giữ ít nhất một dự án ngoài Thùng rác.",
     "Rename, duplicate, locate, share, trash, restore and permanently delete projects from each project menu.": "Trong menu dự án có thể đổi tên, tạo bản sao, định vị, chia sẻ dự án,cũng có thể khôi phục hoặc xóa hẳn trong Thùng rác.",
-    "Project validation is temporarily unavailable. Try again when OpenMotion is ready.": "Kiểm tra dự án tạm thời không khả dụng.Hãy thử lại khi OpenMotion sẵn sàng."
+    "Project validation is temporarily unavailable. Try again when OpenMotion is ready.": "Kiểm tra dự án tạm thời không khả dụng.Hãy thử lại khi OpenMotion sẵn sàng.",
+    "Agent updating…": "Agent updating…",
+    "Super Agent is updating this project. Wait for the run to finish before renaming.": "Super Agent is updating this project. Wait for the run to finish before renaming.",
+    "Super Agent is updating this project. Editing is locked until the run finishes.": "Super Agent is updating this project. Editing is locked until the run finishes.",
+    "Project name conflict": "Project name conflict",
+    "This project was renamed elsewhere before your change was saved. Choose which name to keep.": "This project was renamed elsewhere before your change was saved. Choose which name to keep.",
+    "Your local draft": "Your local draft",
+    "Cloud version": "Cloud version",
+    "Use cloud version": "Use cloud version",
+    "Keep local version": "Keep local version"
   },
   "ja": {
     "All projects": "すべてのプロジェクト",

@@ -30,29 +30,6 @@ const cardSummaries: Record<ScenarioId, { description: string; outputSteps: read
   },
 };
 
-const cardSummaries: Record<ScenarioId, { description: string; outputSteps: readonly string[] }> = {
-  'motion-full-chain': {
-    description: 'Create a complete package from one brief.',
-    outputSteps: ['storyboard', 'motion-film', 'soundtrack'],
-  },
-  'gemini-4-neon': {
-    description: 'Let viewers interact right in the browser.',
-    outputSteps: ['code-animation', 'stills', 'film'],
-  },
-  'design-full-chain': {
-    description: 'Give your launch a consistent look.',
-    outputSteps: ['landing-page', 'page-images', 'promo-video'],
-  },
-  'black-friday': {
-    description: 'Build a campaign around your offer.',
-    outputSteps: ['product-images', 'detail-page', 'sales-film'],
-  },
-  'ai-influencer': {
-    description: 'Keep your character consistent throughout the episode.',
-    outputSteps: ['persona', 'voice', 'talking-video'],
-  },
-};
-
 export type ScenarioCardProps = {
   scenario: ScenarioDefinition;
   variant: 'tile' | 'card' | 'compact';

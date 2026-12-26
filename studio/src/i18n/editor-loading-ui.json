@@ -218,5 +218,27 @@
     "Preparing the first preview frame": "Önizlemenin ilk karesi hazırlanıyor",
     "Failed to load · Click to reload": "Yüklenemedi · Yeniden yüklemek için tıklayın",
     "Reloading…": "Yeniden yükleniyor…"
+  },
+  "vi": {
+    "Preparing project assets": "Preparing project assets",
+    "Still loading media…": "Still loading media…",
+    "Enter editor now": "Enter editor now",
+    "{count} asset failed to load ({name})": "{count} asset failed to load ({name})",
+    "{count} assets failed to load": "{count} assets failed to load",
+    "Assets reloaded": "Assets reloaded",
+    "Buffering…": "Buffering…",
+    "Retrying…": "Retrying…",
+    "Retry failed assets": "Retry failed assets",
+    "1 asset failed to load · Retry": "1 asset failed to load · Retry",
+    "{count} assets failed to load · Retry": "{count} assets failed to load · Retry",
+    "Could not load project files": "Could not load project files",
+    "Refresh thumbnail": "Refresh thumbnail",
+    "Downloading this file for playback. You can keep editing.": "Downloading this file for playback. You can keep editing.",
+    "Downloading this file for playback.": "Downloading this file for playback.",
+    "The preview will appear when it is ready.": "The preview will appear when it is ready.",
+    "You can keep editing while the preview loads.": "You can keep editing while the preview loads.",
+    "Preparing the first preview frame": "Preparing the first preview frame",
+    "Failed to load · Click to reload": "Failed to load · Click to reload",
+    "Reloading…": "Reloading…"
   }
 }

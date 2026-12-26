@@ -68,5 +68,12 @@
     "Link copied": "Bağlantı kopyalandı",
     "Link copied. Open it on your computer.": "Bağlantı kopyalandı. Bilgisayarınızda açın.",
     "Could not copy link. Copy the address from your browser bar.": "Bağlantı kopyalanamadı. Adresi tarayıcı çubuğundan kopyalayın."
+  },
+  "vi": {
+    "Edit on desktop": "Edit on desktop",
+    "The OpenMotion editor works best on a desktop browser. Copy this link to open it on your computer, or return to Explore.": "The OpenMotion editor works best on a desktop browser. Copy this link to open it on your computer, or return to Explore.",
+    "Link copied": "Link copied",
+    "Link copied. Open it on your computer.": "Link copied. Open it on your computer.",
+    "Could not copy link. Copy the address from your browser bar.": "Could not copy link. Copy the address from your browser bar."
   }
 }

@@ -3,6 +3,7 @@ import type { Message, NonEnglishLocale } from './manifest';
 export async function importLocaleChunk(locale: NonEnglishLocale): Promise<Readonly<Record<string, Message>>> {
   switch (locale) {
     case 'zh-CN': return (await import('virtual:openmotion-i18n/locale/zh-CN/core')).default;
+    case 'vi': return (await import('virtual:openmotion-i18n/locale/vi/core')).default;
     case 'ja': return (await import('virtual:openmotion-i18n/locale/ja/core')).default;
     case 'ko': return (await import('virtual:openmotion-i18n/locale/ko/core')).default;
     case 'de': return (await import('virtual:openmotion-i18n/locale/de/core')).default;

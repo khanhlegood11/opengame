@@ -52,6 +52,7 @@
     "Export current version as a new task": "Xuất phiên bản hiện tại thành tác vụ mới",
     "No active worker is attached. A new export keeps this unknown record.": "Tác vụ gốc hiện không chạy.Tác vụ xuất mới sẽ giữ lại bản ghi chưa xác định này.",
     "No matching task was found. Copy diagnostics, then reload the editor before exporting again.": "Không tìm thấy tác vụ tương ứng.Hãy sao chép dữ liệu chẩn đoán,sau đó làm mới trình biên tập trước khi xuất lại.",
+    "No matching task was found. Copy diagnostics, remove this record, or start a new export.": "No matching task was found. Copy diagnostics, remove this record, or start a new export.",
     "Reload editor": "Làm mới trình biên tập"
   },
   "ja": {

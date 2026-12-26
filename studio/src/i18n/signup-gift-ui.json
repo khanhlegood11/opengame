@@ -128,5 +128,18 @@
     "This signup gift does not cover Nano Banana 3 Lite.": "Bu kayıt hediyesi Nano Banana 3 Lite modelini kapsamıyor.",
     "Nano Banana 3 is not currently available for this workspace. Sync models and try again.": "Nano Banana 3 bu çalışma alanında şu anda kullanılamıyor. Modelleri eşitleyip tekrar deneyin.",
     "View plans": "Planları gör"
+  },
+  "vi": {
+    "Nano Banana 3 Lite generates 1K images. Upgrade for the flagship model and up to 8K resolution.": "Nano Banana 3 Lite generates 1K images. Upgrade for the flagship model and up to 8K resolution.",
+    "Standard Free signup gift: $0.10 for 3 days, up to 100 Lite images at $0.001 each, shared with other eligible models.": "Standard Free signup gift: $0.10 for 3 days, up to 100 Lite images at $0.001 each, shared with other eligible models.",
+    "Shared signup gift remaining: ${amount}. Expires {date}.": "Shared signup gift remaining: ${amount}. Expires {date}.",
+    "Signup gift status is unavailable. Check your account before generating.": "Signup gift status is unavailable. Check your account before generating.",
+    "No active signup gift remains.": "No active signup gift remains.",
+    "Your signup gift has expired.": "Your signup gift has expired.",
+    "Nano Banana 3 Lite is not currently available for this workspace. Sync models and try again.": "Nano Banana 3 Lite is not currently available for this workspace. Sync models and try again.",
+    "Nano Banana 3 Lite is not currently available for this workspace.": "Nano Banana 3 Lite is not currently available for this workspace.",
+    "This signup gift does not cover Nano Banana 3 Lite.": "This signup gift does not cover Nano Banana 3 Lite.",
+    "Nano Banana 3 is not currently available for this workspace. Sync models and try again.": "Nano Banana 3 is not currently available for this workspace. Sync models and try again.",
+    "View plans": "View plans"
   }
 }

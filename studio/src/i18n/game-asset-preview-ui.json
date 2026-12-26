@@ -26,7 +26,8 @@
     "OBJ geometry only. Export glTF to preview materials.": "Ở đây chỉ hiển thị hình học OBJ. Hãy xuất glTF để xem trước vật liệu.",
     "This browser could not play the media file.": "Trình duyệt này không thể phát tệp phương tiện này.",
     "Enable WebGL 2 in your browser to preview 3D assets.": "Hãy bật WebGL 2 trong trình duyệt để xem trước tài nguyên 3D.",
-    "Previous frame": "Khung trước"
+    "Previous frame": "Khung trước",
+    "Preview requires a GLB with embedded buffers and textures.": "Preview requires a GLB with embedded buffers and textures."
   },
   "ja": {
     "Sprite sheet": "スプライトシート",

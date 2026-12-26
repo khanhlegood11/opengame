@@ -238,5 +238,29 @@
     "Create, inspect, preview, export, or import HTML Design Studio projects.": "Design Studio HTML projeleri oluşturur, inceler, önizler, dışa veya içe aktarır.",
     "Read and edit files in an HTML Design Studio project with revision checks and version history.": "Revizyon denetimi ve sürüm geçmişiyle Design Studio HTML projelerindeki dosyaları okur ve düzenler.",
     "List, create, resolve, update, and delete review annotations on an HTML Design Studio project.": "Design Studio HTML projesindeki inceleme notlarını listeler, oluşturur, çözer, günceller ve siler."
+  },
+  "vi": {
+    "Index templates from the catalog to browse IDs, summaries, and short-form metadata.": "Index templates from the catalog to browse IDs, summaries, and short-form metadata.",
+    "Read one exact template by templateId along with its TEMPLATE.md guidance.": "Read one exact template by templateId along with its TEMPLATE.md guidance.",
+    "Index library video Skills to discover reusable editing techniques by scenario.": "Index library video Skills to discover reusable editing techniques by scenario.",
+    "Read one exact library Skill by ID and its instructions.": "Read one exact library Skill by ID and its instructions.",
+    "Create an independent editable OpenMotion project from a prompt, template ID, or reference video ID.": "Create an independent editable OpenMotion project from a prompt, template ID, or reference video ID.",
+    "List workspace projects or inspect a project’s files, revision, session, and current version.": "List workspace projects or inspect a project’s files, revision, session, and current version.",
+    "Apply structured file edits to an existing OpenMotion project with optimistic revision checks.": "Apply structured file edits to an existing OpenMotion project with optimistic revision checks.",
+    "Rename, duplicate, trash, restore, delete projects, or manage project review comments.": "Rename, duplicate, trash, restore, delete projects, or manage project review comments.",
+    "Export editable project ZIP archives or inspect archive download metadata.": "Export editable project ZIP archives or inspect archive download metadata.",
+    "Open a project preview, start a work round, or navigate the user to a workspace target.": "Open a project preview, start a work round, or navigate the user to a workspace target.",
+    "Import images, video, audio, or fonts into a project via upload ticket, public HTTPS URL, or workspace library asset.": "Import images, video, audio, or fonts into a project via upload ticket, public HTTPS URL, or workspace library asset.",
+    "Generate, track, inspect, and import reusable workspace image, video, and audio assets.": "Generate, track, inspect, and import reusable workspace image, video, and audio assets.",
+    "Discover available media providers, model IDs, entitlements, and parameter schemas.": "Discover available media providers, model IDs, entitlements, and parameter schemas.",
+    "Queue a background MP4 export from an explicit project version and immutable snapshot.": "Queue a background MP4 export from an explicit project version and immutable snapshot.",
+    "Cancel a queued or running MP4 export owned by the specified project.": "Cancel a queued or running MP4 export owned by the specified project.",
+    "Display a fallback player for a completed, technically verified MP4 export.": "Display a fallback player for a completed, technically verified MP4 export.",
+    "List saved project content snapshots and version history.": "List saved project content snapshots and version history.",
+    "Restore an explicitly selected project snapshot as a new version.": "Restore an explicitly selected project snapshot as a new version.",
+    "Browse Design Studio HTML scenarios, starter templates, design systems, and craft rules.": "Browse Design Studio HTML scenarios, starter templates, design systems, and craft rules.",
+    "Create, inspect, preview, export, or import HTML Design Studio projects.": "Create, inspect, preview, export, or import HTML Design Studio projects.",
+    "Read and edit files in an HTML Design Studio project with revision checks and version history.": "Read and edit files in an HTML Design Studio project with revision checks and version history.",
+    "List, create, resolve, update, and delete review annotations on an HTML Design Studio project.": "List, create, resolve, update, and delete review annotations on an HTML Design Studio project."
   }
 }

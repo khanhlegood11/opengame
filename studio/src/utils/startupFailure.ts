@@ -5,6 +5,7 @@ import type { Locale } from '../i18n/manifest';
 const failureMessages: Record<Locale, string> = {
   en: "Failed to load · Click to reload",
   "zh-CN": "加载失败 · 点击重新加载",
+  "vi": "Tải không thành công · Nhấp để tải lại",
   "ja": "読み込み失敗 · クリックして再読み込み",
   "ko": "불러오기 실패 · 클릭하여 다시 로드",
   "de": "Laden fehlgeschlagen · Zum Neu laden klicken",
