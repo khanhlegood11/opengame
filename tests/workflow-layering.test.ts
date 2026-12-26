@@ -625,7 +625,42 @@ test('openmotion-game prioritizes multimodal discovery, 3-view->3D slot, and man
     assert.match(prompt, /without startsWith\('\/'\) guards/, `${label} must align with cloud-publish asset loading guard`);
     assert.match(prompt, /\$\{gameIntentPrecedenceInstructions\}/, `${label} must keep PR #246 intent precedence`);
     assert.match(prompt, /\$\{wechatPublishInstructions\}/, `${label} must keep PR #246 WeChat publish contract`);
+    assert.match(prompt, /\$\{gameSdkAndPlaygamaInstructions\}/, `${label} must route OpenDesignGameSDK and Playgama workflows`);
   }
+  assert.match(superAgentSource, /const gameSdkAndPlaygamaInstructions =[\s\S]*id="game\/sdk"[\s\S]*id="game\/playgama"/);
+
+  const gameSdk = await getWorkflow('sdk', 'game');
+  assert.match(gameSdk.content, /window\.OpenDesignGameSDK/);
+  for (const code of ['AD001', 'AD002', 'AD003', 'AD004']) {
+    assert.match(gameSdk.content, new RegExp(`\\b${code}\\b`), `game-sdk.md must document ${code}`);
+  }
+  assert.match(gameSdk.content, /window\.__OM_ADS_TEST__/);
+  assert.match(gameSdk.content, /"ads"\s*:\s*\{/);
+
+  const opendesignGameStart = await readFile(new URL('opendesign/references/game/start.md', skillRoot), 'utf8');
+  assert.match(opendesignGameStart, /opendesign:\/\/workflow\/game\/sdk/);
+  assert.match(opendesignGameStart, /opendesign:\/\/workflow\/game\/playgama/);
+  assert.match(opendesignGameStart, /"playgama"/);
+  // Read-only game consultation grounding, search resilience, localized titles, and anti-leakage (G-04/G-05/G-06)
+  assert.match(opendesignGameStart, /opendesign_catalog\(kind="templates"/);
+  assert.match(opendesignGameStart, /action="get"/);
+  assert.match(opendesignGameStart, /APK/i);
+  assert.match(opendesignGameStart, /0 hits/i);
+  assert.match(opendesignGameStart, /paged/i);
+  assert.match(opendesignGameStart, /official localized title/i);
+  assert.match(opendesignGameStart, /only when the user actually asks for multiplayer or paid generation/i);
+  const gameLookupDoc = await readFile(new URL('openmotion-game/references/game-lookup.md', skillRoot), 'utf8');
+  for (const [label, doc] of [
+    ['opendesign/references/game/start.md', opendesignGameStart],
+    ['openmotion-game/SKILL.md', gameStart.content],
+    ['openmotion-game/references/game-lookup.md', gameLookupDoc],
+  ] as const) {
+    assert.doesNotMatch(doc, /Little Prince|Beardie Craft|小王子|胡子大叔/i, `${label} must stay general without hardcoded game titles`);
+  }
+  assert.match(gameLookupDoc, /opendesign_catalog\(kind="templates", action="search", studio="game"/);
+  assert.match(gameLookupDoc, /action="get"/);
+  assert.match(gameLookupDoc, /APK/i);
+  assert.match(gameLookupDoc, /official localized/i);
 
   // Specialist reference docs stay decoupled (zero sibling links or sibling section refs).
   const findSiblingRefLinks = (body: string, relFile: string): string[] => {
@@ -703,4 +738,11 @@ test('thin routers obey size budget, isolate model scaffolding, and video helper
     const text = await readFile(new URL(name, scriptsDir), 'utf8');
     assert.doesNotMatch(text, /skills\/openmotion-(?:director|production|recreate|template-to-video|video-to-template)\b/, name);
   }
+});
+
+test('native preview guidance handles OAuth workspace recovery in a built-in browser', async () => {
+  const native = await getWorkflow('native');
+  assert.match(native.content, /Auth\/workspace gate in built-in browser/);
+  assert.match(native.content, /do not misreport the project as broken or loop on retries/);
+  assert.match(native.content, /Never volunteer this cookie-isolation detail unprompted/);
 });

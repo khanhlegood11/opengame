@@ -8,10 +8,11 @@ import { pluginRoot } from '../hyperframes.ts';
 import { Phase1Service } from '../phase1.ts';
 import { redactDiagnostic } from '../scripts/diagnostic-redaction.mjs';
 import { recordSuperAgentTurnTrace } from '../shared/super-agent-session-tracking.ts';
+import { PILOT_MODEL_AUTH_FAILED_MESSAGE } from '../shared/pilot-errors.ts';
 import { createTracker, type PendingEvent } from '../tracking/core.ts';
 import { omEvents } from '../tracking/events.ts';
 import { superAgentHostContext } from '../tracking/host.ts';
-import { superAgentError } from '../tracking/tool-fields.ts';
+import { superAgentError, superAgentErrorAttribution } from '../tracking/tool-fields.ts';
 import { classifyAgentCloseError, type AssetAgentRpc } from '../gateway/asset-chat.ts';
 import { SuperAgentConversations } from '../gateway/super-agent.ts';
 import { runCliFallbackAdapter } from '../gateway/super-agent-adapters.ts';
@@ -145,7 +146,7 @@ test('Super Agent adapter stderr and chat.error redact secrets and PII before pe
   }
 }));
 
-test('Super Agent attribution, 1-based turn_index, provider_setup_opened, internal helpers, read-only game_get, and failed_stage', () => fixture(async store => {
+test('Super Agent attribution, 1-based turn_index, provider_setup_opened, internal helpers, read-only game_get, and failed_stage', context => fixture(async store => {
   const { tracking, events } = fakeTracker('worker');
   const phase1 = new Phase1Service(store, pluginRoot, {
     origin: () => 'http://127.0.0.1:44201',
@@ -256,16 +257,12 @@ test('Super Agent attribution, 1-based turn_index, provider_setup_opened, intern
     // Turn 2: openmotion_open_preview(target='providers') + approval decision
     mode = 'providers_and_approval';
     await service.start(chat.id, { requestId: 'prec-2', text: 'Open provider setup' }, { origin: 'http://127.0.0.1:44201', phase1: () => phase1 });
-    let approvalId: string | undefined;
-    for (let i = 0; i < 40; i++) {
-      const snap = await service.get(chat.id);
-      if (snap.approvals.length > 0) {
-        approvalId = snap.approvals[0]!.id;
-        break;
-      }
-      await new Promise(resolve => setTimeout(resolve, 15));
-    }
-    assert.ok(approvalId, 'expected pending approval');
+    const approvalId = await context.waitFor(async () => {
+      const current = await service.get(chat.id);
+      assert.equal(current.state, 'waiting');
+      assert.equal(current.approvals.length, 1);
+      return current.approvals[0]!.id;
+    }, { timeout: 10_000 });
     await service.answer(chat.id, approvalId, true, false);
     const afterTurn2 = await service.waitForChat(chat.id);
     assert.equal(afterTurn2.state, 'idle');
@@ -324,25 +321,25 @@ test('Super Agent attribution, 1-based turn_index, provider_setup_opened, intern
     }
 
     // Verify recordSuperAgentTurnTrace uses underscore mcp_client_name='openmotion_super_agent' and 1-based turn_index.
-    // Isolate telemetry env vars so CI's OPENMOTION_TELEMETRY=0 does not disable the mocked delivery path.
+    // Isolate telemetry env vars so CI's APP_TELEMETRY=0 does not disable the mocked delivery path.
     const savedEnv: Record<string, string | undefined> = {
-      OPENMOTION_TELEMETRY: process.env.OPENMOTION_TELEMETRY,
+      APP_TELEMETRY: process.env.APP_TELEMETRY,
       DO_NOT_TRACK: process.env.DO_NOT_TRACK,
-      OPENMOTION_TRACKING_ENV: process.env.OPENMOTION_TRACKING_ENV,
-      OPENMOTION_TRACKING_TEST_RUN_ID: process.env.OPENMOTION_TRACKING_TEST_RUN_ID,
-      OPENMOTION_POSTHOG_HOST: process.env.OPENMOTION_POSTHOG_HOST,
-      OPENMOTION_POSTHOG_KEY: process.env.OPENMOTION_POSTHOG_KEY,
-      OPENMOTION_GEOIP: process.env.OPENMOTION_GEOIP,
-      OPENMOTION_LLM_TRACE_SAMPLE_RATE: process.env.OPENMOTION_LLM_TRACE_SAMPLE_RATE,
+      APP_TRACKING_ENV: process.env.APP_TRACKING_ENV,
+      APP_TRACKING_TEST_RUN_ID: process.env.APP_TRACKING_TEST_RUN_ID,
+      APP_POSTHOG_HOST: process.env.APP_POSTHOG_HOST,
+      APP_POSTHOG_KEY: process.env.APP_POSTHOG_KEY,
+      APP_GEOIP: process.env.APP_GEOIP,
+      APP_LLM_TRACE_SAMPLE_RATE: process.env.APP_LLM_TRACE_SAMPLE_RATE,
     };
-    delete process.env.OPENMOTION_TELEMETRY;
+    delete process.env.APP_TELEMETRY;
     delete process.env.DO_NOT_TRACK;
-    process.env.OPENMOTION_TRACKING_ENV = 'test';
-    process.env.OPENMOTION_TRACKING_TEST_RUN_ID = randomUUID();
-    process.env.OPENMOTION_POSTHOG_HOST = 'http://127.0.0.1:59996';
-    process.env.OPENMOTION_POSTHOG_KEY = 'phc_test_super_agent_12345';
-    process.env.OPENMOTION_GEOIP = '0';
-    process.env.OPENMOTION_LLM_TRACE_SAMPLE_RATE = '1';
+    process.env.APP_TRACKING_ENV = 'test';
+    process.env.APP_TRACKING_TEST_RUN_ID = randomUUID();
+    process.env.APP_POSTHOG_HOST = 'http://127.0.0.1:59996';
+    process.env.APP_POSTHOG_KEY = 'phc_test_super_agent_12345';
+    process.env.APP_GEOIP = '0';
+    process.env.APP_LLM_TRACE_SAMPLE_RATE = '1';
     try {
       const traceSent: any[] = [];
       const fakeFetch: typeof fetch = async (_url, init) => {
@@ -407,6 +404,14 @@ test('Super Agent attribution, 1-based turn_index, provider_setup_opened, intern
   }
 }));
 
+test('Pilot model authorization failures do not imply local Agent sign-in failure', () => {
+  assert.deepEqual(superAgentErrorAttribution(new Error(PILOT_MODEL_AUTH_FAILED_MESSAGE)), {
+    error_code: 'TURN_FAILED', error_domain: 'unknown', error_detail: 'unknown',
+  });
+  assert.equal(superAgentError(new Error('HTTP 401 unauthorized')), 'AUTH_ERROR');
+  assert.equal(superAgentError(PILOT_MODEL_AUTH_FAILED_MESSAGE, true), 'ABORTED');
+});
+
 test('asset-chat word boundaries and superAgentError network-before-abort & model-before-runtime precedence', () => {
   // 1) asset-chat word boundaries prevent numeric port/pid false positives.
   const portPidErr = classifyAgentCloseError({ exitCode: 1, privateStderr: 'connection failed on port 42910 pid 40123 code 40399' });
@@ -429,5 +434,49 @@ test('asset-chat word boundaries and superAgentError network-before-abort & mode
   assert.equal(superAgentError(new Error('Model gpt-99 not found')), 'MODEL_ERROR');
   assert.equal(superAgentError(new Error('The model claude-x does not exist')), 'MODEL_ERROR');
   assert.equal(superAgentError(new Error('Selected model gemini-99 is currently unavailable')), 'MODEL_ERROR');
+  assert.equal(superAgentError(new Error('thread thr-1 not found')), 'RUNTIME_UNAVAILABLE');
+});
+
+test('superAgentError prioritizes upstream model/5xx/Pilot reasons over generic RUNTIME_UNAVAILABLE', () => {
+  // Upstream 502/503/504 and service unavailable messages classify as NETWORK_ERROR or MODEL_ERROR, never RUNTIME_UNAVAILABLE.
+  assert.equal(superAgentError(new Error('502 service temporarily unavailable')), 'NETWORK_ERROR');
+  assert.equal(superAgentError(new Error('Upstream service temporarily unavailable')), 'NETWORK_ERROR');
+  assert.equal(superAgentError(new Error('503 service unavailable')), 'NETWORK_ERROR');
+  assert.deepEqual(superAgentErrorAttribution(new Error('502 service temporarily unavailable')), {
+    error_code: 'NETWORK_ERROR',
+    error_domain: 'external_upstream',
+    error_detail: 'upstream_server_error',
+  });
+
+  // Model service errors and unsupported model wording classify as MODEL_ERROR.
+  assert.equal(superAgentError(new Error('502 model_service_error: service temporarily unavailable')), 'MODEL_ERROR');
+  assert.equal(superAgentError(new Error('Upstream returned model_service_error')), 'MODEL_ERROR');
+  assert.equal(superAgentError(new Error('The model "gpt-5.6-luna" is not supported')), 'MODEL_ERROR');
+  assert.deepEqual(superAgentErrorAttribution(new Error('The selected model is not supported by the selected account')), {
+    error_code: 'MODEL_ERROR',
+    error_domain: 'user_env',
+    error_detail: 'model_account_unsupported',
+  });
+
+  // Structured Pilot failure codes preserve model/upstream attribution even when the user-facing text says "temporarily unavailable".
+  assert.equal(
+    superAgentError(Object.assign(new Error('The cloud Agent could not finish this message. Try again.'), { code: 'model_error' })),
+    'MODEL_ERROR',
+  );
+  assert.deepEqual(
+    superAgentErrorAttribution(Object.assign(new Error('The cloud Agent is temporarily unavailable. Try again in a moment.'), { code: 'upstream_unavailable' })),
+    { error_code: 'NETWORK_ERROR', error_domain: 'external_upstream', error_detail: 'upstream_server_error' },
+  );
+  assert.deepEqual(
+    superAgentErrorAttribution(Object.assign(new Error('The cloud Agent is temporarily unavailable. Try again in a moment.'), { code: 'stream_error' })),
+    { error_code: 'NETWORK_ERROR', error_domain: 'external_upstream', error_detail: 'model_stream_closed' },
+  );
+
+  // Genuine runtime/sandbox/bridge unavailability continues to map to RUNTIME_UNAVAILABLE.
+  assert.equal(superAgentError(Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' })), 'RUNTIME_UNAVAILABLE');
+  assert.equal(superAgentError(new Error('bwrap: setting up uid map failed')), 'RUNTIME_UNAVAILABLE');
+  assert.equal(superAgentError(new Error('Bridge machine is offline')), 'RUNTIME_UNAVAILABLE');
+  assert.equal(superAgentError(new Error('Codex CLI is not installed')), 'RUNTIME_UNAVAILABLE');
+  assert.equal(superAgentError(new Error('The cloud Agent is unavailable. Try again later.')), 'RUNTIME_UNAVAILABLE');
   assert.equal(superAgentError(new Error('thread thr-1 not found')), 'RUNTIME_UNAVAILABLE');
 });

@@ -1,8 +1,10 @@
 <!doctype html>
-<html lang="zh-CN" data-motion-ui data-motion-studio>
+<html lang="en" data-motion-ui data-motion-studio>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <link rel="dns-prefetch" href="https://r.open-design.ai" />
+    <link rel="preconnect" href="https://r.open-design.ai" crossorigin />
     <!-- openmotion:metadata -->
 <title>OpenDesign — Open-Source AI Game &amp; Video Studio</title>
 <meta name="description" content="开源 AI 游戏与视频创作工作室。用 AI Agent 把创意、模板与参考变成可运行的游戏和可编辑视频，一站式生成图片、视频、音乐与配音。" />
@@ -31,7 +33,9 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/design-system/brand/apple-touch-icon.png" />
 <meta name="theme-color" content="#0c0d0e" data-light="#f4f4f4" data-dark="#0c0d0e" />
 <!-- /openmotion:metadata -->
-    <script>
+    <!-- openmotion:observability-config -->
+    <!-- openmotion:tracking-config -->
+    <script data-studio-boot="theme">
       // Standalone defaults to Dark; embedded (embed=1) defaults to System and follows
       // the host until the user picks a theme. Resolve before paint; main.tsx binds live changes.
       const embedded = new URLSearchParams(location.search).get("embed") === "1";
@@ -50,7 +54,7 @@
       const chromeColor = document.querySelector('meta[name="theme-color"]');
       if (chromeColor) chromeColor.content = chromeColor.dataset[theme];
     </script>
-    <script>
+    <script data-studio-boot="desktop">
       (() => {
         // Apply synchronous desktop chrome insets before first paint so macOS traffic lights
         // and Windows/Linux window controls never overlap the header on boot or reload.
@@ -77,17 +81,15 @@
       })();
     </script>
     <link rel="stylesheet" href="/design-system/tokens.css" />
-    <link rel="stylesheet" href="/design-system/fonts.css" />
     <link rel="stylesheet" href="/design-system/loading.css" />
   </head>
   <body>
     <div id="root">
-      <div class="motion-loading" role="status">
-        <span class="motion-loading-mark" aria-hidden="true"></span>
-        <span class="motion-loading-label">正在打开项目…</span>
+      <div class="motion-loading" data-full-page role="status">
+        <span class="motion-loading-mark" role="progressbar" aria-label="OpenDesign"></span>
       </div>
     </div>
     <script type="module" src="/src/bootLoading.ts"></script>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="/src/startStudio.ts"></script>
   </body>
 </html>

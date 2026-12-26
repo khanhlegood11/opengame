@@ -1,9 +1,9 @@
 import { assetImportError, toolFailureFields } from '../tracking/tool-fields.ts';
 export { trackingError } from '../tracking/tool-fields.ts';
 import path from 'node:path';
-import { readFileSync, watch } from 'node:fs';
+import { readFileSync, statSync, watch } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
-import { createTracker, slug, uuid } from '../tracking/core.ts';
+import { createTracker, slug, uuid, validField } from '../tracking/core.ts';
 import type { Entry } from '../tracking/core.ts';
 import {
   createNodeTracking,
@@ -16,14 +16,67 @@ import {
 } from '../tracking/node.ts';
 import { loadDeviceIdentity } from '../tracking/device.ts';
 import { omEvents } from '../tracking/events.ts';
-import { VERSION } from '../preview.ts';
+import { VERSION } from './version.ts';
 import { APP_COMMIT } from './build-info.ts';
 import { resolveProviderSetupEntry } from './workspace-url.ts';
 import type { HostContext } from '../tracking/host.ts';
+import { runtimeEnv, type EnvSource } from './runtime-env.ts';
+import { accountDirectory } from './account-directory.ts';
+
+type StoredAccountConfig = {
+  profiles?: {
+    prod?: {
+      controlKey?: unknown;
+      controlKeyId?: unknown;
+      runtimeKey?: unknown;
+      pendingLogin?: unknown;
+      user?: { id?: unknown };
+    };
+  };
+};
+
+/**
+ * Resolves the signed-in OpenDesign account's confirmed `amr_user_id` from the workspace's
+ * account credentials file, caching by `mtimeMs` so batch sends avoid redundant JSON parses
+ * and immediately reflect sign-in or sign-out transitions.
+ */
+export function createSignedInAccountIdResolver(directory: string, env: EnvSource = runtimeEnv.source): () => string | undefined {
+  let cachedPath: string | undefined;
+  let cachedMtimeMs = -1;
+  let cachedUserId: string | undefined;
+  return () => {
+    try {
+      const configPath = path.join(accountDirectory(directory, env), 'credentials', 'config.json');
+      const stats = statSync(configPath);
+      if (configPath === cachedPath && stats.mtimeMs === cachedMtimeMs) {
+        return cachedUserId;
+      }
+      const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as StoredAccountConfig;
+      const profile = parsed?.profiles?.prod;
+      const rawId = profile?.user?.id;
+      const signedIn = Boolean(
+        typeof profile?.controlKey === 'string' && profile.controlKey
+        && typeof profile?.controlKeyId === 'string' && profile.controlKeyId
+        && typeof profile?.runtimeKey === 'string' && profile.runtimeKey
+        && !profile.pendingLogin
+        && validField('code', rawId),
+      );
+      cachedPath = configPath;
+      cachedMtimeMs = stats.mtimeMs;
+      cachedUserId = signedIn ? (rawId as string) : undefined;
+      return cachedUserId;
+    } catch {
+      cachedPath = undefined;
+      cachedMtimeMs = -1;
+      cachedUserId = undefined;
+      return undefined;
+    }
+  };
+}
 
 export type OmTracking = ReturnType<typeof createTracker<typeof omEvents>>;
 export function trackingLockReason() {
-  return ['0', 'false', 'off'].includes(process.env.OPENMOTION_TELEMETRY?.toLowerCase() ?? '') || process.env.DO_NOT_TRACK === '1'
+  return ['0', 'false', 'off'].includes(runtimeEnv.get('telemetry')?.toLowerCase() ?? '') || process.env.DO_NOT_TRACK === '1'
     ? 'environment' as const : null;
 }
 export function trackingLocked() { return trackingLockReason() !== null; }
@@ -63,20 +116,20 @@ export async function saveTrackingPreference(directory: string, enabled: boolean
 export function resolvePosthogConfig(envVars: NodeJS.ProcessEnv = process.env): PosthogEndpoint | null {
   try {
     const testing = Boolean(envVars.NODE_TEST_CONTEXT) || envVars.NODE_ENV === 'test';
-    const env = envVars.OPENMOTION_TRACKING_ENV ?? (testing ? 'test' : 'production');
-    const customPosthog = envVars.OPENMOTION_POSTHOG_HOST !== undefined || envVars.OPENMOTION_POSTHOG_KEY !== undefined;
-    const customTracert = envVars.OPENMOTION_TRACERT_ENDPOINT !== undefined || envVars.OPENMOTION_TRACERT_SPM_A !== undefined;
-    if (customTracert && !customPosthog) return null;
+    const vars = runtimeEnv.with(envVars);
+    const env = vars.raw('trackingEnv') ?? (testing ? 'test' : 'production');
+    const custom = vars.isSet('posthogHost') || vars.isSet('posthogKey');
+    if (!custom && (vars.raw('tracertEndpoint') || vars.raw('tracertSpmA'))) return null;
     // Public write-only configuration only; malformed/missing configuration disables telemetry, not the application.
-    const config = customPosthog
-      ? { host: envVars.OPENMOTION_POSTHOG_HOST, token: envVars.OPENMOTION_POSTHOG_KEY, geoip: envVars.OPENMOTION_GEOIP === '1' }
+    const config = custom
+      ? { host: vars.raw('posthogHost'), token: vars.raw('posthogKey'), geoip: vars.raw('geoip') === '1' }
       : JSON.parse(readFileSync(new URL('./tracking-config.json', import.meta.url), 'utf8')) as { host?: string; token?: string; geoip?: boolean };
     if (!config.host || !config.token) return null;
     return parsePosthogEndpoint({
       host: config.host,
       token: config.token,
       env,
-      testRunId: envVars.OPENMOTION_TRACKING_TEST_RUN_ID,
+      testRunId: vars.raw('trackingTestRunId'),
       geoip: config.geoip,
     });
   } catch {
@@ -87,15 +140,16 @@ export function resolvePosthogConfig(envVars: NodeJS.ProcessEnv = process.env): 
 export function resolveTracertConfig(envVars: NodeJS.ProcessEnv = process.env): TracertEndpoint | null {
   try {
     const testing = Boolean(envVars.NODE_TEST_CONTEXT) || envVars.NODE_ENV === 'test';
-    const env = envVars.OPENMOTION_TRACKING_ENV ?? (testing ? 'test' : 'production');
-    const customPosthog = envVars.OPENMOTION_POSTHOG_HOST !== undefined || envVars.OPENMOTION_POSTHOG_KEY !== undefined;
-    const customTracert = envVars.OPENMOTION_TRACERT_ENDPOINT !== undefined || envVars.OPENMOTION_TRACERT_SPM_A !== undefined;
+    const vars = runtimeEnv.with(envVars);
+    const env = vars.raw('trackingEnv') ?? (testing ? 'test' : 'production');
+    const customPosthog = vars.raw('posthogHost') !== undefined || vars.raw('posthogKey') !== undefined;
+    const customTracert = vars.raw('tracertEndpoint') !== undefined || vars.raw('tracertSpmA') !== undefined;
     if (customPosthog && !customTracert) return null;
     // Public write-only configuration only; malformed/missing configuration disables this sink, not the application.
     const config = customTracert
       ? {
-          endpoint: envVars.OPENMOTION_TRACERT_ENDPOINT ?? DEFAULT_TRACERT_ENDPOINT,
-          spmA: envVars.OPENMOTION_TRACERT_SPM_A,
+          endpoint: vars.raw('tracertEndpoint') ?? DEFAULT_TRACERT_ENDPOINT,
+          spmA: vars.raw('tracertSpmA'),
         }
       : (JSON.parse(readFileSync(new URL('./tracking-config.json', import.meta.url), 'utf8')) as {
           tracert?: { endpoint?: string; spmA?: string | number };
@@ -105,7 +159,7 @@ export function resolveTracertConfig(envVars: NodeJS.ProcessEnv = process.env): 
       endpoint: config.endpoint,
       spmA: config.spmA,
       env,
-      testRunId: envVars.OPENMOTION_TRACKING_TEST_RUN_ID,
+      testRunId: vars.raw('trackingTestRunId'),
     });
   } catch {
     return null;
@@ -117,17 +171,22 @@ export async function createAppTracking(directory: string, entrypoint: Entry): P
   if (trackingLocked()) return disabled();
   try {
     const testing = Boolean(process.env.NODE_TEST_CONTEXT) || process.env.NODE_ENV === 'test';
-    if (testing && !process.env.OPENMOTION_TRACKING_TEST_RUN_ID) return disabled();
+    if (testing && !runtimeEnv.has('trackingTestRunId')) return disabled();
     const posthog = resolvePosthogConfig(process.env);
     const tracert = resolveTracertConfig(process.env);
     if (!posthog && !tracert) return disabled();
     const primary = posthog ?? tracert!;
+    const resolveSignedInUserId = createSignedInAccountIdResolver(directory);
     const tracking = createNodeTracking({ registry: omEvents, entrypoint, enabled: true,
       identity: await loadIdentity(path.join(directory, 'tracking')), appVersion: VERSION, appCommit: APP_COMMIT,
       source: () => {
         try { return JSON.parse(readFileSync(path.join(directory, 'tracking/identity.json'), 'utf8')).utm_source; }
         catch { return null; }
       }, device: loadDeviceIdentity,
+      resolveEventIdentity: () => {
+        const userId = resolveSignedInUserId();
+        return userId ? { user_id: userId } : undefined;
+      },
       ...(posthog ? { host: posthog.url.href, token: posthog.token, geoip: posthog.geoip } : {}),
       ...(tracert ? { tracert: { endpoint: tracert.url.href, spmA: tracert.spmA } } : {}),
       isEnabled: () => !trackingLocked() && trackingPreference(directory),

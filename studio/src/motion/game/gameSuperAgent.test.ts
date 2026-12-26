@@ -5,13 +5,11 @@ import { describe, expect, it } from 'vitest';
 import { GameProjects } from '../../../../game-projects';
 import { isReadyBuiltInTemplate, type GameCard } from '../../../../shared/game-contract';
 import { isPlayableAdArtifact } from '../../../../shared/super-agent';
-import { canChoosePlayableAd, DEFAULT_MODE_COMPOSER_OPTIONS, effectiveGameOrientation, formatModePromptPrefix, isPlayableAd, withoutImplicitPlayableAd } from '../../super-agent/ModeComposerControls';
+import { buildModeHiddenDirective, canChoosePlayableAd, DEFAULT_MODE_COMPOSER_OPTIONS, effectiveGameOrientation, formatModePromptPrefix, isPlayableAd, withoutImplicitPlayableAd } from '../../super-agent/ModeComposerControls';
 import {
   buildDirectGamePrompt,
   buildGameHiddenInstructions,
-  GAME_EDIT_STEPS,
   GAME_STUDIO_QUICK_IDEAS,
-  gameEditProgress,
   isBuiltInTemplateCopyInstruction,
   isPlayableGameCopy,
   planRemixCopySend,
@@ -255,8 +253,6 @@ describe('playable ads in Super Agent', () => {
 });
 
 describe('editing a playable remix copy', () => {
-  const tool = (name: string) => ({ role: 'tool', toolEvent: { tool: name } });
-
   it('keeps copies with project files playable and leaves fresh drafts to the waiting state', () => {
     // A remix copy holds the source game's files.
     expect(isPlayableGameCopy(game({ remixOf: 'catch-goose-3d', status: 'draft' }))).toBe(true);
@@ -267,56 +263,6 @@ describe('editing a playable remix copy', () => {
     expect(isPlayableGameCopy(game({ remixOf: 'catch-goose-3d', status: 'ready' }))).toBe(false);
     expect(isPlayableGameCopy(game({ source: 'template', remixOf: 'x', status: 'draft' }))).toBe(false);
     expect(isPlayableGameCopy(null)).toBe(false);
-  });
-
-  it('reports the furthest edit step of the current turn, scoped to the games it attached', () => {
-    expect(GAME_EDIT_STEPS).toHaveLength(4);
-    const user = (...ids: string[]) => ({ role: 'user', attachments: ids.map(id => ({ kind: 'game-project', id })) });
-    expect(gameEditProgress([user('copy')])).toEqual({ step: 0, gameIds: ['copy'] });
-    const earlierTurn = [user('copy'), tool('openmotion_game_capture_cover')];
-    expect(gameEditProgress([...earlierTurn, user('copy'), tool('mcp__openmotion__openmotion_game_read_file')])?.step).toBe(0);
-    expect(gameEditProgress([...earlierTurn, user('copy'), tool('openmotion_game_write_files')])?.step).toBe(1);
-    expect(gameEditProgress([user('copy'), tool('openmotion_game_write_files'), tool('openmotion_game_playtest'), tool('openmotion_game_read_file')])?.step).toBe(2);
-    expect(gameEditProgress([user('copy'), tool('openmotion_game_validate'), tool('openmotion_present_artifact')])?.step).toBe(3);
-    // Kernel v2 opendesign_* tool events advance through the exact same 0 -> 1 -> 2 -> 3 edit steps.
-    const kernelTool = (
-      name: string,
-      extra: { progressKey?: string; operation?: string; inputPreview?: string } = {},
-    ) => ({ role: 'tool', toolEvent: { tool: name, ...extra } });
-    expect(gameEditProgress([
-      ...earlierTurn,
-      user('copy'),
-      kernelTool('opendesign_file_read', { inputPreview: JSON.stringify({ studio: 'game', projectId: 'copy', path: 'index.html' }) }),
-    ])?.step).toBe(0);
-    expect(gameEditProgress([
-      ...earlierTurn,
-      user('copy'),
-      kernelTool('opendesign_file_write', { inputPreview: JSON.stringify({ action: 'write', studio: 'game', projectId: 'copy' }) }),
-    ])?.step).toBe(1);
-    expect(gameEditProgress([
-      user('copy'),
-      kernelTool('opendesign_studio_action', { inputPreview: JSON.stringify({ studio: 'game', projectId: 'copy', action: 'tune', params: { patch: { gravity: 900 } } }) }),
-    ])?.step).toBe(1);
-    expect(gameEditProgress([
-      user('copy'),
-      kernelTool('opendesign_file_write', { progressKey: 'file_write:write' }),
-      kernelTool('opendesign_verify', { progressKey: 'verify:playtest', inputPreview: JSON.stringify({ studio: 'game', projectId: 'copy', verifier: 'playtest' }) }),
-      kernelTool('opendesign_file_read', { progressKey: 'file_read' }),
-    ])?.step).toBe(2);
-    expect(gameEditProgress([
-      user('copy'),
-      kernelTool('opendesign_verify', { progressKey: 'verify:validate' }),
-      kernelTool('opendesign_present', { progressKey: 'present:artifact', inputPreview: JSON.stringify({ target: 'artifact', studio: 'game', projectId: 'copy' }) }),
-    ])?.step).toBe(3);
-    expect(gameEditProgress([user('copy'), tool('mcp__openmotion__opendesign_file_read')])?.step).toBe(0);
-    expect(gameEditProgress([user('copy'), tool('opendesign_file_write')])?.step).toBe(1);
-    expect(gameEditProgress([user('copy'), tool('opendesign_file_write'), tool('opendesign_verify')])?.step).toBe(2);
-    expect(gameEditProgress([user('copy'), tool('opendesign_verify'), tool('opendesign_present')])?.step).toBe(3);
-    expect(gameEditProgress([user('copy'), { role: 'tool', toolEvent: { tool: 'opendesign_project_write', operation: 'set_status' } }])?.step).toBe(3);
-    // A turn that attached no game (a poster request, plain chat) edits no copy.
-    expect(gameEditProgress([...earlierTurn, { role: 'user', attachments: [{ kind: 'image', id: 'img' }] }])).toBeNull();
-    expect(gameEditProgress([...earlierTurn, { role: 'user' }])).toBeNull();
-    expect(gameEditProgress([])).toBeNull();
   });
 
   it('edits an attached copy in place unless a fresh template remix can run', () => {
@@ -369,6 +315,20 @@ describe('editing a playable remix copy', () => {
       [],
     );
     expect(prefix).toContain('Players: Single player');
-    expect(prefix).toContain('Format hint: Playable ad (UI default, non-binding)');
+    expect(prefix).toContain('Game type: Ad-revenue game (UI default, non-binding)');
+
+    const directive = buildModeHiddenDirective(
+      { id: 'game', label: 'Game', placeholder: '', icon: 'gamepad-line', tone: 'agent' } as any,
+      { ...DEFAULT_MODE_COMPOSER_OPTIONS, gameOrientation: 'portrait', gamePlayableAd: true },
+      [],
+    );
+    expect(directive).toContain('opendesign_catalog(kind="templates", action="search", studio="game")');
+    expect(directive).toContain('action="get"');
+    expect(directive).toMatch(/0 hits/i);
+    expect(directive).toMatch(/paged/i);
+    expect(directive).toMatch(/official localized titles?/i);
+    expect(directive).toMatch(/APK/i);
+    expect(directive).toMatch(/only when multiplayer or paid generation is asked/i);
+    expect(directive).not.toMatch(/Little Prince|Beardie Craft|小王子|胡子大叔/i);
   });
 });

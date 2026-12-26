@@ -7,16 +7,21 @@ import { currentProductId } from '../../../shared/product-identity';
 import type { SuperAgentActionCard } from '../../../shared/super-agent';
 import { I18nProvider } from '../i18n/I18n';
 import { gatewayRequest } from '../motion/gatewayClient';
-import { reportEntitlementGateClick, reportEntitlementGateView, reportEntitlementRefresh, reportUpgradeResumeOpen } from '../motion/pageTracking';
+import { reportAgentGateClickV2, reportAgentGateViewV2, reportEntitlementGateClick, reportEntitlementGateView, reportEntitlementRefresh, reportUpgradeResumeOpen } from '../motion/pageTracking';
 import { resetAccountHandoffAutoOpen } from './AccountHandoffCard';
 import { peekUpgradeIntent, saveUpgradeIntent } from '../motion/upgradeIntent';
 import { notifyProvidersChanged } from '../motion/useProviderDirectory';
 import { AccountHandoffCard } from './AccountHandoffCard';
+import { clearActiveTemplateAttribution, rememberActiveTemplateAttribution } from '../motion/entitlementAttribution';
+import { GateActionCard } from './ExecutionTimeline';
 import { resetAccountHandoffSessions } from './useAccountHandoff';
+import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
+import { V2RouteContext } from '../router/V2RouteContext';
+import { subscribeEntitlementModal, type EntitlementModalRequest } from '../motion/entitlementModalBus';
 
 vi.mock('../motion/gatewayClient', () => ({ gatewayRequest: vi.fn() }));
 vi.mock('../motion/useProviderDirectory', () => ({ notifyProvidersChanged: vi.fn() }));
-vi.mock('../motion/pageTracking', () => ({ newTrackingId: () => crypto.randomUUID(), reportEntitlementGateView: vi.fn(), reportEntitlementGateClick: vi.fn(), reportEntitlementRefresh: vi.fn(), reportUpgradeResumeOpen: vi.fn() }));
+vi.mock('../motion/pageTracking', () => ({ newTrackingId: () => crypto.randomUUID(), reportEntitlementGateView: vi.fn(), reportEntitlementGateClick: vi.fn(), reportAgentGateViewV2: vi.fn(), reportAgentGateClickV2: vi.fn(), reportEntitlementRefresh: vi.fn(), reportUpgradeResumeOpen: vi.fn() }));
 let blackFriday = false;
 vi.mock('../motion/campaignAttribution', async importOriginal => ({
   ...(await importOriginal<typeof import('../motion/campaignAttribution')>()),
@@ -68,6 +73,7 @@ beforeEach(() => {
 });
 function preventNavigation(event: Event) { if ((event.target as Element | null)?.closest?.('a')) event.preventDefault(); }
 afterEach(async () => {
+  setCloudFeatureOverridesForTest(null);
   document.removeEventListener('click', preventNavigation, true);
   await act(async () => root.unmount());
   container.remove();
@@ -85,7 +91,7 @@ describe('AccountHandoffCard', () => {
   it('starts attributed sign-in, shows browser details, and resumes Plus exactly once', async () => {
     await render();
     await click('Sign in & continue');
-    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'studio_generate', entryId: expect.stringMatching(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i) });
+    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'studio_generate', entryId: expect.stringMatching(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i), studioId: 'game' });
     expect(container.textContent).toContain('Verification code: ABCD');
     expect(container.querySelector('a')?.textContent).toBe('Continue in browser');
     expect(container.querySelector('a')?.getAttribute('href')).toBe(loginResult.authorizationUrl);
@@ -187,7 +193,8 @@ describe('AccountHandoffCard', () => {
     const target = { ...card, kind };
     account = { state: 'signed-in', plan: kind === 'upgrade_go' ? 'go' : 'free', consoleUrl: '' };
     await render(target);
-    expect(reportEntitlementGateView).toHaveBeenCalledWith('creative_studio', 'studio_free_gate', { studio_id: 'game', entry_id: expect.any(String) });
+    expect(reportEntitlementGateView).toHaveBeenCalledWith('creative_studio', 'studio_free_gate', { studio_id: 'game', entry_id: expect.any(String),
+      touchpoint_id: 'ye_12', plan_tier: 'unknown', plan_billing_cycle: 'unknown', plan_tier_target: 'plus' });
     await click('Use my own API key');
     expect(onOpenSettings).toHaveBeenCalledWith(target, 'api_key');
     await openPlansLink('Upgrade to Plus');
@@ -202,8 +209,9 @@ describe('AccountHandoffCard', () => {
     blackFriday = true;
     account = { state: 'signed-in', plan: 'free', consoleUrl: '' };
     await render({ ...card, kind: 'upgrade_free' });
-    await openPlansLink('Upgrade · 50% OFF');
-    expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'open_pricing', 'studio_free_gate', { studio_id: 'game', entry_id: expect.any(String), destination: 'amr_plans', campaign_id: 'black_friday_2026' });
+    await openPlansLink('Upgrade · 60% OFF');
+    expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'open_pricing', 'studio_free_gate', { studio_id: 'game', entry_id: expect.any(String), destination: 'amr_plans', campaign_id: 'year_end_2026',
+      touchpoint_id: 'ye_12', plan_tier: 'unknown', plan_billing_cycle: 'unknown', plan_tier_target: 'plus' });
     expect(status()).toBe('awaiting_upgrade');
     // "Continue in browser" reopens the plans dialog through the local service with the same entry, not Pricing.
     const opened = request.mock.calls.filter(call => call[0] === 'settings/account/subscription');
@@ -211,12 +219,13 @@ describe('AccountHandoffCard', () => {
     const reopened = request.mock.calls.filter(call => call[0] === 'settings/account/subscription');
     expect(reopened).toHaveLength(opened.length + 1);
     expect(reopened.at(-1)![2]).toEqual(opened.at(-1)![2]);
-    expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'open_pricing', 'studio_free_gate', { studio_id: 'game', entry_id: (opened.at(-1)![2] as { entryId: string }).entryId, destination: 'amr_plans', campaign_id: 'black_friday_2026' });
+    expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'open_pricing', 'studio_free_gate', { studio_id: 'game', entry_id: (opened.at(-1)![2] as { entryId: string }).entryId, destination: 'amr_plans', campaign_id: 'year_end_2026',
+      touchpoint_id: 'ye_12', plan_tier: 'unknown', plan_billing_cycle: 'unknown', plan_tier_target: 'plus' });
   });
   it('signs a signed-out upgrade card in locally before offering plans', async () => {
     await render({ ...card, kind: 'upgrade_free' });
     await click('Upgrade to Plus');
-    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'studio_free_gate', entryId: expect.any(String) });
+    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'studio_free_gate', entryId: expect.any(String), studioId: 'game' });
     expect(status()).toBe('authorizing');
     account = { state: 'signed-in', plan: 'free', consoleUrl: '' };
     await tick(2_000);
@@ -288,7 +297,7 @@ describe('AccountHandoffCard', () => {
     await act(async () => root.unmount());
     root = createRoot(container);
     await render();
-    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'studio_generate', entryId: expect.any(String) });
+    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'studio_generate', entryId: expect.any(String), studioId: 'game' });
     expect(status()).toBe('authorizing');
     await act(async () => firstRead({ state: 'signed-out', consoleUrl: '' }));
     expect(status()).toBe('authorizing');
@@ -330,15 +339,23 @@ describe('AccountHandoffCard', () => {
     expect(opened).toContain(reported!);
     expect(onResume).toHaveBeenCalledTimes(1);
   });
-  it('times out sign-in, cancels the connector, and permits retry', async () => {
+  it('waits 16 minutes for sign-in, times out without cancelling, and permits retry', async () => {
     await render();
     await click('Sign in & continue');
     await tick(5 * 60_000);
+    expect(status()).toBe('authorizing');
+    await tick(11 * 60_000 - 1);
+    expect(status()).toBe('authorizing');
+    expect(request).not.toHaveBeenCalledWith('settings/account/cancel', 'POST');
+    await tick(1);
     expect(status()).toBe('failed');
     expect(container.textContent).toContain('Sign-in timed out.');
-    expect(request).toHaveBeenCalledWith('settings/account/cancel', 'POST');
+    expect(request).not.toHaveBeenCalledWith('settings/account/cancel', 'POST');
+    // The connector owns expiry and may settle just after the card's deadline.
+    account = { state: 'signed-out', consoleUrl: '', errorCode: 'authorization_expired' };
     await click('Retry');
     expect(status()).toBe('authorizing');
+    expect(request.mock.calls.filter(call => call[0] === 'settings/account/login')).toHaveLength(2);
     expect(onResume).not.toHaveBeenCalled();
   });
   it('checks for payment after checkout times out without cancelling or reopening plans', async () => {
@@ -518,7 +535,7 @@ describe('AccountHandoffCard — publish sign-in', () => {
     await render(gameCard);
     expect(container.textContent).toContain('Sign in to publish online');
     await click('Sign in & publish');
-    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'game_publish_signin', entryId: expect.any(String) });
+    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'game_publish_signin', entryId: expect.any(String), studioId: 'game' });
     account = { state: 'signed-in', consoleUrl: '', ...(plan ? { plan } : {}) };
     await tick(2_000);
     // Publishing only needs a signed-in account: no plans page, no billing reread.
@@ -537,19 +554,23 @@ describe('AccountHandoffCard — publish sign-in', () => {
     const viewEntry = vi.mocked(reportEntitlementGateView).mock.lastCall![2]!.entry_id;
     await click('Sign in & publish');
     expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'start_sign_in', 'game_publish_signin', { studio_id: 'game', entry_id: viewEntry, publish_target: 'game' });
-    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'game_publish_signin', entryId: viewEntry });
-    await tick(5 * 60_000);
+    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'game_publish_signin', entryId: viewEntry, studioId: 'game' });
+    // Tracking v2 mirrors the exposure and click with the same hook and entry_id.
+    expect(reportAgentGateViewV2).toHaveBeenCalledExactlyOnceWith('game_publish_signin', viewEntry);
+    expect(reportAgentGateClickV2).toHaveBeenLastCalledWith('start_sign_in', 'game_publish_signin', viewEntry);
+    await tick(16 * 60_000);
+    account = { state: 'signed-out', consoleUrl: '', errorCode: 'authorization_expired' };
     await click('Retry');
     // A retry is a new attempt: click and login share a fresh entry_id.
     const retryEntry = vi.mocked(reportEntitlementGateClick).mock.lastCall![3]!.entry_id;
     expect(retryEntry).not.toBe(viewEntry);
-    expect(request).toHaveBeenLastCalledWith('settings/account/login', 'POST', { hookId: 'game_publish_signin', entryId: retryEntry });
+    expect(request).toHaveBeenLastCalledWith('settings/account/login', 'POST', { hookId: 'game_publish_signin', entryId: retryEntry, studioId: 'game' });
   });
   it('uses the cloud share hook for non-game targets', async () => {
     await render(designCard);
     expect(reportEntitlementGateView).toHaveBeenCalledWith('creative_studio', 'cloud_share_signin', { studio_id: 'game', entry_id: expect.any(String), publish_target: 'design' });
     await click('Sign in & publish');
-    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'cloud_share_signin', entryId: expect.any(String) });
+    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'cloud_share_signin', entryId: expect.any(String), studioId: 'game' });
   });
   it('offers Publish again when already signed in on a Free plan and republishes without signing in', async () => {
     account = { state: 'signed-in', plan: 'free', consoleUrl: '' };
@@ -558,14 +579,15 @@ describe('AccountHandoffCard — publish sign-in', () => {
     expect(request).not.toHaveBeenCalledWith('settings/account/login', expect.anything(), expect.anything());
     expect(onResume).toHaveBeenCalledExactlyOnceWith(gameCard, { plan: 'free', key: gameCard.id });
   });
-  it('times out publish sign-in, cancels the connector, and republishes after retry', async () => {
+  it('times out publish sign-in without cancelling and republishes after retry', async () => {
     await render(gameCard);
     await click('Sign in & publish');
-    await tick(5 * 60_000);
+    await tick(16 * 60_000);
     expect(status()).toBe('failed');
     expect(container.textContent).toContain('Sign-in timed out.');
-    expect(request).toHaveBeenCalledWith('settings/account/cancel', 'POST');
+    expect(request).not.toHaveBeenCalledWith('settings/account/cancel', 'POST');
     expect(onResume).not.toHaveBeenCalled();
+    // Retrying while the connector is still authorizing can rejoin the existing attempt.
     await click('Retry');
     expect(status()).toBe('authorizing');
     account = { state: 'signed-in', plan: 'go', consoleUrl: '' };
@@ -585,5 +607,144 @@ describe('AccountHandoffCard — publish sign-in', () => {
     expect(onResume).toHaveBeenCalledTimes(2);
     await render({ ...gameCard });
     expect(onResume).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('cloud modelProviders gate on upgrade cards (OPEND-6553)', () => {
+  it.each(['upgrade_free', 'upgrade_go'] as const)('hides Use my own API key on %s when modelProviders is disabled while preserving upgrade CTA', async kind => {
+    setCloudFeatureOverridesForTest({ modelProviders: false });
+    const target: SuperAgentActionCard = { ...card, kind };
+    account = { state: 'signed-in', plan: kind === 'upgrade_go' ? 'go' : 'free', consoleUrl: '' };
+    await render(target);
+    expect(button('Use my own API key')).toBeUndefined();
+    expect(plansLink('Upgrade to Plus')).toBeTruthy();
+  });
+
+  it('keeps Open account settings visible on connector_unavailable failure even when modelProviders is disabled', async () => {
+    setCloudFeatureOverridesForTest({ modelProviders: false });
+    loginResult = { state: 'signed-out', consoleUrl: '', errorCode: 'connector_unavailable' };
+    await render({ ...card, kind: 'sign_in' });
+    await click('Sign in & continue');
+    expect(status()).toBe('failed');
+    expect(button('Open account settings')).toBeTruthy();
+    expect(button('Use my own API key')).toBeUndefined();
+  });
+
+  it('hides Use my own API key on tier upgrade GateActionCard when modelProviders is disabled', async () => {
+    setCloudFeatureOverridesForTest({ modelProviders: false });
+    const tierCard: SuperAgentActionCard = { id: 'tier-1', kind: 'upgrade_tier', currentPlan: 'plus', entry: 'agent_media_upgrade_go' };
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <GateActionCard card={tierCard} onOpenSettings={onOpenSettings} />
+        </I18nProvider>,
+      );
+    });
+    expect(button('Use my own API key')).toBeUndefined();
+    expect(container.querySelector('[data-primary]')).toBeTruthy();
+
+    setCloudFeatureOverridesForTest({ modelProviders: true });
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <GateActionCard card={tierCard} onOpenSettings={onOpenSettings} />
+        </I18nProvider>,
+      );
+    });
+    expect(button('Use my own API key')).toBeTruthy();
+  });
+
+  it('forwards active template attribution into login, subscription, and upgrade URL placement ID and stops after clear', async () => {
+    try {
+      rememberActiveTemplateAttribution({ gameId: 'gold-miner' });
+      await render({ ...card, kind: 'sign_in' });
+      await click('Sign in & continue');
+      expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', expect.objectContaining({
+        hookId: 'studio_generate',
+        gameId: 'gold-miner',
+      }));
+      account = { ...account, state: 'signed-in', plan: 'free' };
+      await tick(2_000);
+      expect(request).toHaveBeenCalledWith('settings/account/subscription', 'POST', expect.objectContaining({
+        hookId: 'studio_free_gate',
+        gameId: 'gold-miner',
+      }));
+      const href = plansLink('Continue in browser').getAttribute('href')!;
+      const parsed = new URL(href);
+      expect(parsed.searchParams.get('game_id')).toBe('gold-miner');
+      expect(parsed.searchParams.get('od_placement_id')).toBe('gui__studio__game__all__tpl_gold-miner');
+
+      // Clearing active template attribution removes tpl_ from subsequent cards.
+      clearActiveTemplateAttribution();
+      resetAccountHandoffSessions();
+      resetAccountHandoffAutoOpen();
+      request.mockClear();
+      account = { state: 'signed-in', plan: 'free', consoleUrl: '' };
+      await render({ ...card, kind: 'upgrade_free' }, false, 'clean-turn:upgrade');
+      const cleanHref = plansLink('Upgrade to Plus').getAttribute('href')!;
+      const cleanParsed = new URL(cleanHref);
+      expect(cleanParsed.searchParams.has('game_id')).toBe(false);
+      expect(cleanParsed.searchParams.get('od_placement_id')).toBe('gui__studio__game__all');
+    } finally {
+      clearActiveTemplateAttribution();
+    }
+  });
+
+  it.each(['design', 'super_agent'] as const)('passes resolved non-game studio %s into both local login POST and cloud guest modal attribution', async studio => {
+    const routeValue = {
+      arrival: { page: 'chat' as const, studio, workType: studio === 'design' ? 'design' as const : 'none' as const },
+      suppressed: false,
+    };
+
+    // 1. Local sign-in forwards resolved studioId in POST settings/account/login.
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <V2RouteContext.Provider value={routeValue}>
+            <AccountHandoffCard card={card} handoffKey={`local-${studio}`} onResume={onResume} onOpenSettings={onOpenSettings} />
+          </V2RouteContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await click('Sign in & continue');
+    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', {
+      hookId: 'studio_generate',
+      entryId: expect.any(String),
+      studioId: studio,
+    });
+
+    // 2. Cloud guest sign-in forwards resolved studioId into openEntitlementModal attribution.
+    const meta = document.createElement('meta');
+    meta.name = 'openmotion-runtime';
+    meta.content = 'cloud-diskless';
+    document.head.appendChild(meta);
+    const modalRequests: EntitlementModalRequest[] = [];
+    const unsubscribe = subscribeEntitlementModal(req => modalRequests.push(req));
+    try {
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      resetAccountHandoffSessions();
+      resetAccountHandoffAutoOpen();
+      account = { state: 'signed-out', consoleUrl: '' };
+      await act(async () => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <V2RouteContext.Provider value={routeValue}>
+              <AccountHandoffCard card={card} handoffKey={`cloud-${studio}`} onResume={onResume} onOpenSettings={onOpenSettings} />
+            </V2RouteContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      await click('Sign in & continue');
+      expect(modalRequests).toHaveLength(1);
+      expect(modalRequests[0]).toEqual(expect.objectContaining({
+        mode: 'guest',
+        hookId: 'studio_generate',
+        attribution: expect.objectContaining({ studioId: studio }),
+      }));
+    } finally {
+      unsubscribe();
+      meta.remove();
+    }
   });
 });

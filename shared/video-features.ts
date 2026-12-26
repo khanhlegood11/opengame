@@ -11,6 +11,7 @@ export type OpenDesignVideoEntry = {
   label: string;
   badge?: 'New' | 'Popular';
   tagline: string;
+  preview?: Pick<Model, 'maxInputImages' | 'nativeOptions' | 'limits' | 'recommendedCapabilities'>;
   durations: { min: number; max: number; default: number };
   resolutions: readonly string[];
   ratios: readonly string[];
@@ -23,6 +24,37 @@ export type OpenDesignVideoEntry = {
  * live `/api/v1/media/models` capabilities always take precedence in `videoFeatureParameters()`.
  */
 export const openDesignVideoModels: readonly OpenDesignVideoEntry[] = [
+  {
+    modelId: 'doubao-seedance-2-6-261215',
+    label: 'Seedance 2.6',
+    badge: 'New',
+    tagline: 'Multimodal video up to 4K with native audio.',
+    // Public AMR video task schema. These describe preview capabilities only.
+    preview: {
+      recommendedCapabilities: ['text_to_video', 'image_to_video', 'long_duration', 'high_quality'],
+      maxInputImages: 30,
+      nativeOptions: {
+        max_input_videos: 10,
+        max_input_audios: 10,
+        max_total_inputs: 50,
+        image_roles: ['first_frame', 'last_frame', 'reference', 'reference_image'],
+        omni_reference_task_type: ['auto', 'reference', 'edit', 'extend'],
+        supports_auto_duration: false,
+      },
+      limits: {
+        max_file_bytes: 31457280,
+        allowed_mime_types: ['image/webp', 'image/jpeg', 'image/png', 'image/bmp', 'video/mp4', 'video/quicktime', 'audio/wav', 'audio/mpeg'],
+        by_modality: {
+          image: { max_file_bytes: 31457280, allowed_mime_types: ['image/webp', 'image/jpeg', 'image/png', 'image/bmp'] },
+          video: { max_file_bytes: 209715200, allowed_mime_types: ['video/mp4', 'video/quicktime'] },
+          audio: { max_file_bytes: 15728640, allowed_mime_types: ['audio/wav', 'audio/mpeg'] },
+        },
+      },
+    },
+    durations: { min: 4, max: 30, default: 5 },
+    resolutions: ['720p', '1080p', '4K'],
+    ratios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'],
+  },
   {
     modelId: 'doubao-seedance-2-5-260628',
     label: 'Seedance 2.5',
@@ -37,7 +69,7 @@ export const openDesignVideoModels: readonly OpenDesignVideoEntry[] = [
     label: 'Magi-2',
     badge: 'New',
     tagline: '1080p cinematic video with built-in synchronized audio.',
-    durations: { min: 4, max: 5, default: 4 },
+    durations: { min: 4, max: 5, default: 5 },
     resolutions: ['1080p'],
     ratios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
   },
@@ -64,6 +96,8 @@ export const openDesignVideoModels: readonly OpenDesignVideoEntry[] = [
 const openDesignVideoById = new Map(openDesignVideoModels.map(entry => [entry.modelId, entry]));
 
 export function videoModelLabel(model: Pick<Model, 'modelId' | 'label'>) {
+  const label = model.label.trim();
+  if (label && label !== model.modelId.trim()) return label;
   const known = openDesignVideoById.get(model.modelId)?.label;
   if (known) return known;
   if (model.label === model.modelId && /^doubao-seedance-2[.-]0-\d{6}$/i.test(model.modelId)) {
@@ -163,16 +197,19 @@ export function defaultVideoFeatureChoices(feature: VideoFeatureId): VideoFeatur
 
 export function videoFeaturePrompt(feature: VideoFeatureId, prompt: string, choices: VideoFeatureChoices = {}): string {
   const userText = prompt.trim();
-  if (!userText) return '';
+  return userText ? videoFeaturePromptPrefix(feature, choices) + userText : '';
+}
+
+export function videoFeaturePromptPrefix(feature: VideoFeatureId, choices: VideoFeatureChoices = {}): string {
   const spec = videoFeatures[feature];
   const parts = spec.controls.map(control => {
     const selected = control.choices.find(choice => choice.value === choices[control.key]) ?? defaultVideoFeatureChoice(control);
     return selected.prompt;
   });
   if (feature === 'camera-control') {
-    return `Camera direction: ${parts.join(', ')}. Scene: ${userText}`;
+    return `Camera direction: ${parts.join(', ')}. Scene: `;
   }
-  return `Multi-shot direction: ${parts.join(', ')}. Story: ${userText}`;
+  return `Multi-shot direction: ${parts.join(', ')}. Story: `;
 }
 
 /** Pure capability check (provider-agnostic): whether a model can run this video feature. */

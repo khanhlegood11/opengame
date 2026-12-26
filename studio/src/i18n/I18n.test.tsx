@@ -2,8 +2,9 @@
 import React, { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { I18nProvider, LOCALE_STORAGE_KEY, languages, readLocale, translate, useI18n } from './I18n';
+import { I18nProvider, LOCALE_STORAGE_KEY, languages, readLocale, readLocaleChoice, translate, useI18n } from './I18n';
 import { pageMetadata } from '../../../packages/design-system/metadata.js';
+import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import baseZhCN from './zh-CN.json';
 import mvpZhCN from './mvp-zh-CN.json';
 const zhCN = { ...baseZhCN, ...mvpZhCN };
@@ -27,7 +28,7 @@ beforeEach(() => {
   vi.spyOn(navigator, 'language', 'get').mockReturnValue('unsupported');
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+afterEach(() => { act(() => root.unmount()); host.remove(); setCachedCloudDisklessMode(null); vi.restoreAllMocks(); });
 
 function EditorState() {
   const { t, locale, setLocale } = useI18n();
@@ -347,4 +348,51 @@ it('localizes singular, plural and parameterized undo/redo operations without ch
   expect(translate('zh-CN', 'Split (move playhead inside clip)')).toBe('分割（请将播放头移到片段内）');
   expect(systemMessage('Undo failed: fetch failed', zh)).toBe('撤销失败：无法连接预览服务，请检查连接后重试。');
   expect(systemMessage('Redo failed: unexpected internal error', zh)).not.toContain('unexpected');
+});
+
+it.each(languages)('uses the cloud product metadata in $locale', ({ locale }) => {
+  setCachedCloudDisklessMode(true);
+  act(() => root.render(<I18nProvider initialLocale={locale}><EditorState /></I18nProvider>));
+  expect(document.title).toBe(pageMetadata(locale, true).title);
+  expect(document.documentElement.lang).toBe(locale);
+  const description = document.head.querySelector('meta[name="description"]')?.getAttribute('content');
+  expect(description).toBe(pageMetadata(locale, true).name.description);
+  expect(description).not.toMatch(/open[ -]source|开源|オープンソース|오픈소스|Открытая|Açık kaynaklı/i);
+  expect(description).not.toBe(pageMetadata(locale).name.description);
+  for (const selector of ['meta[property="og:description"]', 'meta[name="twitter:description"]']) {
+    expect(document.head.querySelector(selector)?.getAttribute('content')).toBe(description);
+  }
+});
+
+it('keeps the English cloud fallback and updates the document on a language switch', () => {
+  setCachedCloudDisklessMode(true);
+  expect(readLocaleChoice()).toEqual({ locale: 'en', explicit: false });
+  expect(readLocale()).toBe('en');
+  act(() => root.render(<I18nProvider><EditorState /></I18nProvider>));
+  expect(document.documentElement.lang).toBe('en');
+  expect(document.title).toBe('OpenDesign — AI Game & Video Studio');
+  act(() => host.querySelector('button')!.click());
+  expect(document.documentElement.lang).toBe('zh-CN');
+  expect(document.title).toBe('OpenDesign — AI 游戏与视频创作工作室');
+  expect(readLocaleChoice()).toEqual({ locale: 'zh-CN', explicit: true });
+  localStorage.clear();
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: null })));
+  expect(document.documentElement.lang).toBe(readLocale());
+  expect(readLocale()).toBe('en');
+});
+
+it('reads the cloud shell before the runtime probe and respects saved and supported locales', () => {
+  const meta = document.createElement('meta');
+  meta.name = 'openmotion-runtime';
+  meta.content = 'cloud-diskless';
+  document.head.append(meta);
+  try {
+    expect(readLocaleChoice()).toEqual({ locale: 'en', explicit: false });
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['ja-JP']);
+    expect(readLocale()).toBe('ja');
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    expect(readLocale()).toBe('zh-CN');
+  } finally {
+    meta.remove();
+  }
 });

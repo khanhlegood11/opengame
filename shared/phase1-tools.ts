@@ -1,4 +1,4 @@
-import { copyAttemptPattern, templateEntries } from './template-attribution.ts';
+import { copyAttemptPattern, mediaStudioContextSchemaProperties, templateEntries } from './template-attribution.ts';
 import { gameTools, normalizePlaytestActions, normalizePlaytestScripts, PLAYTEST_VALID_ACTION_EXAMPLE } from './game-tools.ts';
 import { ToolInputError } from './tool-input-error.ts';
 import { inlineVideoUri } from './inline-video.ts';
@@ -41,8 +41,8 @@ export const phase1Tools = [
       referenceAsset: { type: 'string', minLength: 1, maxLength: 1024, description: 'Optional project-relative PNG/JPEG/WebP up to 30 MiB for OpenDesign account/Cloud (automatically adapted for upload when needed), or under 20 MB for other local adapters. Requires an image model with supportsImageReference. Snapshotted when queued; never changes the original image.' },
       mode: { enum: ['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'] }, prompt: { type: 'string', minLength: 1, maxLength: 20000 },
       parameters: { type: 'object', additionalProperties: true }, refresh: { type: 'boolean' }, query: { type: 'string', maxLength: 200 },
-      offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['action']),
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
+      offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100 }, ...mediaStudioContextSchemaProperties }, ['action']),
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: 'openmotion_list_templates', title: 'OpenMotion · List Templates', description: 'Index templates from the loaded local repository; NPM installations without repository catalog files read the latest OpenMotion hosted `main` catalog, while explicit CMS mode uses the configured publication. Returns source, indexPath (local JSONL, one summary per template), total and catalogVersion, not search results. Read or grep/jq the file to select a template, then call openmotion_get_template. Rows with shortForm=true are portrait works or original short video posts. Repository summaries include localSource paths and hosted entries do not expose local paths. No query or pagination arguments. ' + templateDiscoveryGuide, inputSchema: object({}), annotations: { ...read, openWorldHint: true } },
   { name: 'openmotion_get_template', title: 'OpenMotion · Get Template', description: 'Read one exact template ID and its TEMPLATE.md guidance. Library Skill IDs are rejected; read them with openmotion_get_skill. Repository entries include localSource absolute paths and local motionDocument content; hosted catalog entries return motionDocument without localSource paths. Built-in examples resolve locally without a catalog request. Guidance-only examples remain distinct from editable Studio projects. Follow the returned workflowGuide: template means openmotion_create_project with projectType=template copies the editable project via openmotion-video\'s template-to-video workflow; recreate means openmotion-video\'s recreate workflow rebuilds from the guidance package and its linked reference video. An explicit guideDraft can instead create this entry’s declared title/accent motion example; this does not reconstruct its reference film or change the default workflowGuide. Known IDs do not require listing first.', inputSchema: object({ templateId: id, copyAttemptId: { type: 'string', pattern: copyAttemptPattern, description: 'Optional original copy UUID from the copied instruction. Preserve it on retries; never generate or infer it.' }, templateEntry: { enum: templateEntries, description: 'Optional original template copy surface. Pass only the value explicitly supplied in the instruction.' } }, ['templateId']), annotations: { ...read, openWorldHint: true } },
   { name: 'openmotion_list_skills', title: 'OpenMotion · List Skills', description: 'Index every library video Skill (for example de-AI copy, growth teardown, long-to-short), whether or not it is installed locally, to find a technique by scenario. Repository checkouts read library/skills; NPM installations without the repository read the latest hosted `main` catalog; CMS mode returns no Skills. Returns source, indexPath (local JSONL, one row per Skill with skillId, title, description, tags and optional repository/license/localSource), total and skillVersion, not search results. Read or grep/jq the file, then call openmotion_get_skill. No query or pagination arguments. ' + skillDiscoveryGuide, inputSchema: object({}), annotations: { ...read, openWorldHint: true } },
@@ -60,16 +60,16 @@ export const phase1Tools = [
     inputSchema: object({ canvas: object({ compositionPath: { type: 'string', minLength: 1, maxLength: 240 }, ratio: { enum: canvasPresets.map(item => item.ratio) }, fit: { enum: ['contain', 'cover'] } }, ['compositionPath', 'ratio', 'fit']), projectId, requestId: id, workId, expectedRevision: revision, expectedVersionId: id, presentation, requirements: text, summary: { type: 'string', maxLength: 300 },
       namingLanguage: { type: 'string', minLength: 2, maxLength: 50, description: 'Set a missing project naming language; change an existing value only on explicit user request. Does not translate existing names.' },
       assetNames: { type: 'array', maxItems: 100, items: object({ path: { type: 'string', minLength: 1, maxLength: 240 }, name: { type: 'string', minLength: 1, maxLength: 200 } }, ['path', 'name']), description: 'Metadata-only display names for existing media or fonts. Paths, IDs and composition references stay unchanged. Explicit renames or missing-name repairs only.' },
-      files: { type: 'array', maxItems: 100, items: object({ path: { type: 'string', minLength: 1, maxLength: 240 }, content: { type: 'string' } }, ['path', 'content']) } }, ['projectId', 'requestId', 'expectedRevision', 'expectedVersionId']), annotations: write },
+      files: { type: 'array', maxItems: 100, items: object({ path: { type: 'string', minLength: 1, maxLength: 240 }, content: { type: 'string' } }, ['path', 'content']) } }, ['projectId', 'requestId', 'expectedRevision', 'expectedVersionId']), annotations: { ...write, destructiveHint: true } },
   { name: 'openmotion_export_request', title: 'OpenMotion · Export Request', description: 'Queue a background MP4 of the explicit project version and immutable source/media snapshot. Optional compositionPath exports an existing scene instead of index.html. Automatically lint and fully technically verify the result. Return jobId; read progress/results with openmotion_get_project exportJobId. On failure, compare exportJob.error and lintFindings with the failed source. Repair confirmed causes against the latest revision/version and retry the saved version once with a fresh requestId and the original options. Report unresolved errors. Export does not open the editor or complete an outstanding editable-preview handoff; follow openmotion_open_preview separately for creation/edit delivery. Repeated requestId returns the original task. action=record_review only records actual playback/visual/audio evidence for an existing job; it never starts another render.',
     inputSchema: object({ action: { enum: ['request', 'record_review'] }, projectId, requestId: id, workId, expectedRevision: revision, versionId: id, jobId: id,
       compositionPath: { type: 'string', minLength: 1, maxLength: 240, description: 'Optional existing HTML composition to export; defaults to index.html. Uses the same immutable project snapshot and native render engine.' }, audio: { enum: ['required', 'silent', 'optional'], default: 'optional', description: 'Omit when sound is unspecified. Require an audio track only for an explicit soundtrack or audio-preservation requirement.' }, review }, ['projectId', 'requestId']), annotations: write },
   { name: 'openmotion_list_versions', title: 'OpenMotion · List Versions', description: 'List consistent project content snapshots, not individual file save counts. Return current-version identity and five snapshots per page with a cursor for older pages, including stable IDs, vN labels, source, summary and restorability. Five is a page size, not a retention limit.',
     inputSchema: object({ projectId, cursor: { type: 'string', maxLength: 2000 } }, ['projectId']), annotations: read },
   { name: 'openmotion_restore_version', title: 'OpenMotion · Restore Version', description: 'Restore the explicitly selected project snapshot as a NEW version. Restoring v3 while current is v5 produces v6 with v3 content; v4 and v5 remain. Check current version/revision, restore native source, styles, timing and retained media together, and reject missing historical resources without changing the current project. Returns the same previewHandoff as a source edit; explicit background requests use presentation=background.',
-    inputSchema: object({ projectId, requestId: id, versionId: id, expectedRevision: revision, expectedVersionId: id, presentation }, ['projectId', 'requestId', 'versionId', 'expectedRevision', 'expectedVersionId']), annotations: write },
+    inputSchema: object({ projectId, requestId: id, versionId: id, expectedRevision: revision, expectedVersionId: id, presentation }, ['projectId', 'requestId', 'versionId', 'expectedRevision', 'expectedVersionId']), annotations: { ...write, destructiveHint: true } },
   { name: 'openmotion_export_cancel', title: 'OpenMotion · Export Cancel', description: 'Cancel the specified export owned by this project. Distinguish cancellation accepted/cancelling from a confirmed cancelled terminal state. A completed task stays completed. Cancellation does not restore source, delete older results or promise a refund. Stopping a host conversation does not automatically call this tool.',
-    inputSchema: object({ projectId, requestId: id, jobId: id }, ['projectId', 'requestId', 'jobId']), annotations: write },
+    inputSchema: object({ projectId, requestId: id, jobId: id }, ['projectId', 'requestId', 'jobId']), annotations: { ...write, destructiveHint: true } },
   ...designTools,
 ];
 
@@ -78,6 +78,7 @@ export const phase1McpCapabilities = {
   protocol: 1,
   tools: phase1Tools.map(tool => tool.name),
   kernelVersion: 2,
+  webPublishApproval: 1,
   kernelTools: [...OPENDESIGN_KERNEL_TOOLS.map(tool => tool.name), opendesignAutomationTool.name],
 };
 
@@ -125,6 +126,14 @@ function isGameBrowserActionArraySchema(propSchema: any): boolean {
   return Boolean(Array.isArray(props?.type?.enum) && props.type.enum.includes('screenshot'));
 }
 
+const GAME_META_I18N_EXAMPLE = 'Use a BCP-47 locale map like {"zh-CN":{"title":"...","description":"...","controls":"..."}} (do not use a "default" key).';
+
+function isGameMetaI18nSchema(propSchema: any): boolean {
+  if (!propSchema || typeof propSchema !== 'object' || propSchema.type !== 'object') return false;
+  const entryProps = propSchema.additionalProperties?.properties;
+  return Boolean(entryProps && Object.hasOwn(entryProps, 'title') && Object.hasOwn(entryProps, 'description') && Object.hasOwn(entryProps, 'controls'));
+}
+
 function isGameBrowserScriptsSchema(propSchema: any, parentObj?: Record<string, unknown>): boolean {
   if (!propSchema || typeof propSchema !== 'object') return false;
   if (parentObj?.studio === 'game' && parentObj?.verifier === 'playtest') return true;
@@ -170,6 +179,13 @@ export function normalizeToolInput<T = unknown>(schema: any, value: T): T {
   }
   if (schema.type === 'object') {
     if (typeof value !== 'object' || Array.isArray(value)) return value;
+    // Select a closed form before dropping optional blanks. A malformed keyed request must never become an unkeyed write.
+    if (schema.anyOf?.every((form: any) => form.type === 'object' && form.additionalProperties === false)) {
+      const keys = Object.keys(value);
+      const form = schema.anyOf.find((candidate: any) => keys.every(key => Object.hasOwn(candidate.properties, key))
+        && candidate.required?.every((key: string) => Object.hasOwn(value, key)));
+      return form ? normalizeToolInput(form, value) : value;
+    }
     const required = new Set<string>(Array.isArray(schema.required) ? schema.required : []);
     const out: Record<string, unknown> = {};
     for (const [key, rawChild] of Object.entries(value as Record<string, unknown>)) {
@@ -233,18 +249,41 @@ function describeExpectedPattern(pattern: string): string {
   return `must match ${pattern}`;
 }
 
-export function validateInput(schema: any, value: any, field = 'arguments', knownField = 'arguments'): void {
+// Keep telemetry fields schema-based by default. Bridges can opt into concrete paths for caller feedback.
+export function validateInput(
+  schema: any, value: any, field = 'arguments', knownField = 'arguments', definitions = schema.$defs,
+  pathMode: 'schema' | 'input' = 'schema',
+): void {
+  if (schema.$ref) {
+    const key = String(schema.$ref).slice('#/$defs/'.length);
+    if (!String(schema.$ref).startsWith('#/$defs/') || !definitions || !Object.hasOwn(definitions, key)) throw new Error('Unknown tool schema reference');
+    return validateInput(definitions[key], value, field, knownField, definitions, pathMode);
+  }
   const childField = (key: string) => knownField === 'arguments' ? key : knownField === 'unknown_field' ? knownField : knownField + '.' + key;
+  const extraField = (key: string) => pathMode === 'input' ? childField(key) : 'unknown_field';
+  if (schema.anyOf && !schema.anyOf.some((variant: Record<string, unknown>) => {
+    try {
+      validateInput(variant.properties || variant.required ? { type: 'object', additionalProperties: true, ...variant } : variant,
+        value, field, knownField, definitions, pathMode);
+      return true;
+    } catch (error) {
+      if (!(error instanceof ToolInputError)) throw error;
+      return false;
+    }
+  })) throw new ToolInputError(field + ' must match an allowed form', knownField, 'invalid_combination');
   if (schema.oneOf) {
     const variants: any[] = schema.oneOf;
+    const discriminator = ['kind', 'action', 'command', 'operation', 'type'].find(key =>
+      variants.every(variant => variant.properties?.[key]?.enum?.length === 1));
     const failures = variants.map(variant => {
-      try { validateInput(variant, value, field, knownField); return undefined; }
+      if (discriminator && variant.properties[discriminator].enum[0] !== value?.[discriminator]) {
+        return new ToolInputError(field, childField(discriminator), 'invalid_enum');
+      }
+      try { validateInput(variant, value, field, knownField, definitions, pathMode); return undefined; }
       catch (error) { if (error instanceof ToolInputError) return error; throw error; }
     });
     const valid = failures.filter(error => !error).length;
     if (valid !== 1) {
-      const discriminator = ['action', 'command', 'operation', 'type'].find(key =>
-        variants.every(variant => variant.properties?.[key]?.enum?.length === 1));
       const allowedCommands = discriminator ? variants.map(v => v.properties[discriminator].enum[0]).join(', ') : '';
       const message = allowedCommands
         ? `${field} must match one ${discriminator} (${allowedCommands}) and its required fields`
@@ -265,6 +304,12 @@ export function validateInput(schema: any, value: any, field = 'arguments', know
       throw new ToolInputError(detailMessage, failure?.invalid_field ?? childField(discriminator), failure?.validation_rule ?? 'invalid_enum');
     }
   }
+  if (Array.isArray(schema.type)) {
+    const actual = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+    if (!schema.type.includes(actual)) throw new ToolInputError(field, knownField, 'invalid_type');
+    return validateInput({ ...schema, type: actual }, value, field, knownField, definitions, pathMode);
+  }
+  if (schema.const !== undefined && schema.const !== value) throw new ToolInputError(field, knownField, 'invalid_enum');
   if (schema.enum && !schema.enum.includes(value)) {
     const detail = typeof schema.description === 'string' && schema.description.trim()
       ? `. ${schema.description.trim()}`
@@ -273,6 +318,7 @@ export function validateInput(schema: any, value: any, field = 'arguments', know
   }
   if (schema.type === 'object') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ToolInputError(field + ' must be an object', knownField, 'invalid_type');
+    if (Object.keys(value).length < (schema.minProperties ?? 0)) throw new ToolInputError(field, knownField, 'out_of_range');
     for (const key of schema.required ?? []) {
       if (!Object.hasOwn(value, key)) {
         const enumHint = Array.isArray(schema.properties?.[key]?.enum) ? ` (${schema.properties[key].enum.join(', ')})` : '';
@@ -285,20 +331,25 @@ export function validateInput(schema: any, value: any, field = 'arguments', know
         const propSchema = schema.properties[key];
         const isPlaytestActionProp = (key === 'scripts' && isGameBrowserScriptsSchema(propSchema, value))
           || (key === 'actions' && isGameBrowserActionArraySchema(propSchema));
+        const isGameI18nProp = key === 'i18n' && isGameMetaI18nSchema(propSchema);
         try {
-          validateInput(propSchema, child, field + '.' + key, childField(key));
+          validateInput(propSchema, child, field + '.' + key, childField(key), definitions, pathMode);
         } catch (error) {
           if (isPlaytestActionProp && error instanceof ToolInputError && !error.message.includes(PLAYTEST_VALID_ACTION_EXAMPLE)) {
             const baseMsg = error.message.replace(/^INVALID_ARGUMENT:\s*/, '');
             throw new ToolInputError(`${baseMsg}. ${PLAYTEST_VALID_ACTION_EXAMPLE}`, error.invalid_field, error.validation_rule);
           }
+          if (isGameI18nProp && error instanceof ToolInputError && !error.message.includes(GAME_META_I18N_EXAMPLE)) {
+            const baseMsg = error.message.replace(/^INVALID_ARGUMENT:\s*/, '');
+            throw new ToolInputError(`${baseMsg}. ${GAME_META_I18N_EXAMPLE}`, error.invalid_field, error.validation_rule);
+          }
           throw error;
         }
       } else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
-        validateInput(schema.additionalProperties, child, field + '.' + key, 'unknown_field');
+        validateInput(schema.additionalProperties, child, field + '.' + key, extraField(key), definitions, pathMode);
       } else if (schema.additionalProperties !== true) {
         const hint = allowedKeys.length && allowedKeys.length <= 14 ? `; allowed keys: ${allowedKeys.join(', ')}` : '';
-        throw new ToolInputError('unknown ' + field + '.' + key + hint, 'unknown_field', 'unknown_field');
+        throw new ToolInputError('unknown ' + field + '.' + key + hint, extraField(key), 'unknown_field');
       }
     }
   } else if (schema.type === 'array') {
@@ -306,7 +357,11 @@ export function validateInput(schema: any, value: any, field = 'arguments', know
     if (value.length < (schema.minItems ?? 0) || value.length > (schema.maxItems ?? Infinity)) {
       throw new ToolInputError(`${field} length must be ${schema.minItems ?? 0}..${schema.maxItems ?? 'unlimited'}`, knownField, 'out_of_range');
     }
-    value.forEach((item, i) => validateInput(schema.items, item, field + '[' + i + ']', knownField === 'unknown_field' ? knownField : knownField + '[]'));
+    if (schema.uniqueItems && new Set(value.map(item => JSON.stringify(item))).size !== value.length) throw new ToolInputError(field, knownField, 'invalid_combination');
+    value.forEach((item, i) => {
+      const itemField = pathMode === 'input' ? knownField + '[' + i + ']' : knownField === 'unknown_field' ? knownField : knownField + '[]';
+      validateInput(schema.prefixItems?.[i] ?? schema.items, item, field + '[' + i + ']', itemField, definitions, pathMode);
+    });
   } else if (schema.type === 'string') {
     if (typeof value !== 'string') throw new ToolInputError(field + ' must be a string', knownField, 'invalid_type');
     if (value.length < (schema.minLength ?? 0) || value.length > (schema.maxLength ?? Infinity)) {
@@ -320,7 +375,7 @@ export function validateInput(schema: any, value: any, field = 'arguments', know
     if (typeof value !== 'number' || !Number.isFinite(value) || schema.type === 'integer' && !Number.isSafeInteger(value)) {
       throw new ToolInputError(`${field} must be a${schema.type === 'integer' ? 'n integer' : ' finite number'}`, knownField, 'invalid_type');
     }
-    if (value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity)) {
+    if (value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity) || value <= (schema.exclusiveMinimum ?? -Infinity)) {
       throw new ToolInputError(`${field} must be between ${schema.minimum ?? '-Infinity'} and ${schema.maximum ?? 'Infinity'}`, knownField, 'out_of_range');
     }
   }

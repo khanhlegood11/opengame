@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { resolveFullAppCommit } from '../../shared/build-info.ts';
 import { resolveNodeProductId } from '../../shared/product-identity.ts';
 import { buildDesktopIcons } from './build-icons.mjs';
+import { runtimeSourceDirectories } from '../../scripts/distribution.ts';
+import { isHostedOnlyFile, localRuntimeSourceFiles } from '../../scripts/local-package-manifest.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(__dirname, '..');
@@ -40,11 +42,21 @@ export const RUNTIME_ROOT_FILES = [
   '.mcp.json',
   'docs/readme/opendesign-symbol.svg',
   'docs/readme/opendesign-symbol-dark.svg',
+  ...localRuntimeSourceFiles,
+  // Installation contract the onboarding script reads and the onboarding Skill links to.
+  'docs/install.md',
+  // Template recommendation modules and data the onboarding scripts and MCP presentation load.
+  'mcp-ui/template-recommendations/i18n.ts',
+  'mcp-ui/template-recommendations/types.ts',
+  'mcp-ui/template-recommendations/manifest.json',
+  'mcp-ui/template-recommendations/inline.fragment.html',
+  'mcp-ui/template-recommendations/LICENSE',
+  'mcp-ui/template-recommendations/NOTICE.md',
 ];
 
 export const RUNTIME_DIRECTORIES = [
-  'shared',
-  'gateway',
+  // The same runtime source directories the npm and plugin packages ship.
+  ...runtimeSourceDirectories,
   'tracking',
   'scripts',
   'skills',
@@ -53,6 +65,8 @@ export const RUNTIME_DIRECTORIES = [
   'templates',
   'template-library',
   'packages/design-system',
+  'packages/edit-core',
+  'packages/multimodal-models',
   'packages/motion-package',
   'packages/multimodal-models',
   'mcp-ui/storyboard',
@@ -100,7 +114,8 @@ export function stageDesktopApp({
     if (!existsSync(src)) continue;
     const dest = path.join(targetDir, dir);
     mkdirSync(path.dirname(dest), { recursive: true });
-    cpSync(src, dest, { recursive: true, filter: shouldIncludePath });
+    cpSync(src, dest, { recursive: true, filter: entry => shouldIncludePath(entry)
+      && !isHostedOnlyFile(path.relative(repoRoot, entry).split(path.sep).join('/')) });
     copied.push(dir);
   }
 
@@ -128,7 +143,8 @@ export function stageDesktopApp({
     mkdirSync(path.dirname(dest), { recursive: true });
     cpSync(studioBuildSrc, dest, {
       recursive: true,
-      filter: srcPath => includeMaps || !srcPath.endsWith('.map'),
+      filter: srcPath => (includeMaps || !srcPath.endsWith('.map'))
+        && !isHostedOnlyFile(path.relative(repoRoot, srcPath).split(path.sep).join('/')),
     });
     copied.push('studio/build');
   }

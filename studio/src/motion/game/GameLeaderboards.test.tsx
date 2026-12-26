@@ -15,7 +15,7 @@ import {
   seedExternalPlayableCatalogForTest,
 } from './externalPlayableGames';
 import { bundledGames, communityGames, isMarketGame } from './gameCatalog';
-import { GameLeaderboards, type OpportunitySelection } from './GameLeaderboards';
+import { formatMetric, GameLeaderboards, type OpportunitySelection } from './GameLeaderboards';
 import { bundledMarketTrendsSnapshot } from './gameMarketTrends';
 import {
   seedLiveMarketTrendsSnapshotForTest,
@@ -42,6 +42,10 @@ const boardViews = () => packets().filter(row => row.event === 'surface_view' &&
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const header = (id: string) => document.querySelector(`[data-leaderboard-id="${id}"]`)!;
 const intersect = (id: string, ratio: number) => act(() => { observed.get(header(id))!(ratio); });
+const boardChip = (id: string) => document.querySelector<HTMLButtonElement>(`[data-board-chip="${id}"]`)!;
+const chipOrder = () => [...document.querySelectorAll('[data-board-chip]')].map(node => node.getAttribute('data-board-chip'));
+const columnOrder = () => [...document.querySelectorAll('.om-game-boards-scroll > [data-board]')].map(node => node.getAttribute('data-board'));
+const SPREAD_ROWS = 10;
 
 const sampleTrendCatalog: ProductTrendBoardCatalog = {
   schemaVersion: 1,
@@ -161,34 +165,57 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it('renders the 3 orthogonal views when live trend board is available and falls back cleanly when offline', async () => {
-  expect(packets().filter(row => row.properties.element === 'library')).toHaveLength(1);
-  // Offline/unseeded: falls back to Playable & Remix + Blue-ocean opportunities (no multi-column horizontal clutter).
-  expect([...document.querySelectorAll('[data-view-tab]')].map(node => node.getAttribute('data-view-tab')))
-    .toEqual(['playable_remix', 'opportunities']);
-  expect(document.querySelector('[data-view-tab="playable_remix"]')?.getAttribute('aria-selected')).toBe('true');
+it('omits the date label for undated games and never echoes a malformed metric', () => {
+  const t = (key: string, values?: Record<string, string | number>) => key.replace('{date}', String(values?.date));
+  const label = (value: string) => formatMetric({ unit: 'date', value }, 'en', t);
+  expect(label('')).toBe('');
+  expect(label('not-a-date')).toBe('');
+  expect(label('2026-02-30')).toBe('');
+  expect(label('1970-01-01T00:00:00Z')).toBe('Added Jan 1');
+});
 
-  // Regional sub-board ordering promotes WeChat earners to 2nd position for cn.
-  expect([...document.querySelectorAll('[data-playable-sort]')].map(node => node.getAttribute('data-playable-sort')))
-    .toEqual(['market_trends', 'social', 'new', 'h5_playable', 'monetize']);
+it('lays every board out on one level, blue-ocean second and the market pulse last, without view tabs', async () => {
+  expect(packets().filter(row => row.properties.element === 'library')).toHaveLength(1);
+  // No second row of view tabs: one row of chips, one row of columns.
+  expect(document.querySelector('.om-game-boards [role="tab"]')).toBeNull();
+  expect(document.querySelector('[data-view-tab]')).toBeNull();
+  expect(document.querySelector('.om-game-board-subtabs')).toBeNull();
+  expect(document.querySelector('[data-playable-sort]')).toBeNull();
+  // Offline/unseeded trend board: no market pulse column.
+  expect(chipOrder()).toEqual(['market_trends', 'opportunities', 'social', 'new', 'h5_playable', 'monetize']);
+  expect(columnOrder()).toEqual(chipOrder());
+  expect(document.querySelector('.om-game-boards-chips')?.getAttribute('aria-label')).toBe('Jump to a leaderboard');
+  expect(boardChip('market_trends').getAttribute('aria-pressed')).toBe('true');
+  for (const section of document.querySelectorAll('.om-game-boards-scroll > section.om-game-board')) {
+    expect(section.querySelectorAll('.om-game-board-row').length).toBeLessThanOrEqual(SPREAD_ROWS);
+  }
 
   await renderBoards({ defaultRegion: 'cn', trendBoardCatalog: sampleTrendCatalog });
-  expect([...document.querySelectorAll('[data-view-tab]')].map(node => node.getAttribute('data-view-tab')))
-    .toEqual(['trend_board', 'playable_remix', 'opportunities']);
+  // Regional ordering promotes WeChat earners right after the blue-ocean column for cn; the market pulse comes last.
+  expect(chipOrder()).toEqual(['market_trends', 'opportunities', 'monetize', 'social', 'new', 'h5_playable', 'trend_board']);
+  expect(columnOrder()).toEqual(chipOrder());
+  expect(boardChip('trend_board').textContent).toBe('Market pulse');
+  expect(document.querySelector('[data-board="trend_board"]')?.getAttribute('aria-label')).toBe('Market pulse');
+  expect(document.querySelector('[data-board="trend_board"]')?.childElementCount).toBeGreaterThan(0);
 
-  // Keyboard navigation across primary view tabs.
-  const trendTab = document.querySelector<HTMLButtonElement>('[data-view-tab="trend_board"]')!;
-  await act(async () => {
-    trendTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-  });
-  expect(document.querySelector('[data-view-tab="playable_remix"]')?.getAttribute('aria-selected')).toBe('true');
-  expect([...document.querySelectorAll('[data-playable-sort]')].map(node => node.getAttribute('data-playable-sort')))
-    .toEqual(['market_trends', 'monetize', 'social', 'new', 'h5_playable']);
+  // Jumping to the market pulse and back reports each chip once.
+  vi.mocked(trackMotion).mockClear();
+  await act(async () => { boardChip('trend_board').click(); });
+  expect(boardChip('trend_board').getAttribute('aria-pressed')).toBe('true');
+  expect(boardChip('market_trends').getAttribute('aria-pressed')).toBe('false');
+  await act(async () => { boardChip('market_trends').click(); });
+  expect(packets().filter(row => row.event === 'ui_click')).toEqual([
+    { event: 'ui_click', properties: expect.objectContaining({ element: 'collection_tab', leaderboard_id: 'trend_board', leaderboard_data: 'live' }) },
+    { event: 'ui_click', properties: expect.objectContaining({ element: 'collection_tab', leaderboard_id: 'market_trends' }) },
+  ]);
+  for (const row of packets()) expect(validProperties(studioEvents, row.event, row.properties)).toBe(true);
 });
 
 it('counts a board only after its header stays at least half visible for one second and pauses when hidden', async () => {
-  const socialChip = document.querySelector<HTMLButtonElement>('[data-playable-sort="social"]')!;
-  await act(async () => socialChip.click());
+  // Every column header is mounted at once and tracked on its own; nothing counts until a header is actually seen.
+  for (const id of chipOrder()) expect(observed.has(header(id!))).toBe(true);
+  advance(3000);
+  expect(boardViews()).toHaveLength(0);
 
   intersect('social', 0.49); advance(1500);
   expect(boardViews()).toHaveLength(0);
@@ -201,8 +228,6 @@ it('counts a board only after its header stays at least half visible for one sec
 
   hidden = true;
   act(() => { document.dispatchEvent(new Event('visibilitychange')); });
-  const h5Chip = document.querySelector<HTMLButtonElement>('[data-playable-sort="h5_playable"]')!;
-  await act(async () => h5Chip.click());
   intersect('h5_playable', 1); advance(1500);
   expect(boardViews()).toHaveLength(1);
   hidden = false;
@@ -210,15 +235,18 @@ it('counts a board only after its header stays at least half visible for one sec
   advance(1000);
   expect(boardViews()).toHaveLength(2);
   expect(boardViews()[1]).toEqual({ event: 'surface_view', properties: expect.objectContaining({ leaderboard_id: 'h5_playable', leaderboard_data: 'live' }) });
+
+  // A second visible column counts independently, once.
+  intersect('opportunities', 1); advance(1000);
+  intersect('opportunities', 0); intersect('opportunities', 1); advance(2000);
+  expect(boardViews().map(row => row.properties.leaderboard_id)).toEqual(['social', 'h5_playable', 'opportunities']);
 });
 
 it('opens verified external H5 games directly in frame and never exposes Remix on any H5 row', async () => {
-  const h5Chip = document.querySelector<HTMLButtonElement>('[data-playable-sort="h5_playable"]')!;
-  await act(async () => h5Chip.click());
   vi.mocked(trackMotion).mockClear();
 
   const h5Actions = [...document.querySelectorAll<HTMLButtonElement>('[data-board="h5_playable"] .om-game-board-action')];
-  expect(h5Actions.length).toBe(parsedExternalFeed.games.length);
+  expect(h5Actions.length).toBe(Math.min(parsedExternalFeed.games.length, SPREAD_ROWS));
   for (const btn of h5Actions) {
     expect(btn.getAttribute('data-action')).toBe('play');
     expect(btn.textContent).toContain('Play');
@@ -238,20 +266,20 @@ it('opens verified external H5 games directly in frame and never exposes Remix o
   for (const row of packets()) expect(validProperties(studioEvents, row.event, row.properties)).toBe(true);
 });
 
-it('reports sub-tab clicks, game opens, inline Remix, and blue-ocean creation within the tracking contract', async () => {
+it('reports board chip jumps, game opens, inline Remix, and blue-ocean creation within the tracking contract', async () => {
   const firstRemix = document.querySelectorAll<HTMLButtonElement>('[data-board="market_trends"] .om-game-board-action')[0];
   await act(async () => firstRemix.click());
   expect(remixedGames).toHaveLength(1);
 
-  const socialChip = document.querySelector<HTMLButtonElement>('[data-playable-sort="social"]')!;
-  await act(async () => socialChip.click());
+  await act(async () => boardChip('social').click());
+  expect(boardChip('social').getAttribute('aria-pressed')).toBe('true');
+  expect(boardChip('market_trends').getAttribute('aria-pressed')).toBe('false');
   const secondPlay = document.querySelectorAll<HTMLButtonElement>('[data-board="social"] .om-game-board-main')[1];
   await act(async () => secondPlay.click());
   expect(openedGames).toHaveLength(1);
   expect(openedOrigins[0]).toEqual({ id: 'social', data: 'live' });
 
-  const oppTab = document.querySelector<HTMLButtonElement>('[data-view-tab="opportunities"]')!;
-  await act(async () => oppTab.click());
+  await act(async () => boardChip('opportunities').click());
   const firstOppCta = document.querySelectorAll<HTMLButtonElement>('[data-board="opportunities"] .om-game-board-action')[0];
   await act(async () => firstOppCta.click());
   expect(createdOpportunities).toHaveLength(1);
@@ -277,8 +305,6 @@ it('prevents duplicate Remix/Create triggers on rapid double clicks and avoids d
   });
   expect(remixedGames).toHaveLength(1);
 
-  const oppTab = document.querySelector<HTMLButtonElement>('[data-view-tab="opportunities"]')!;
-  await act(async () => oppTab.click());
   const firstOpp = document.querySelectorAll<HTMLButtonElement>('[data-board="opportunities"] .om-game-board-action')[0];
   await act(async () => {
     firstOpp.click();
@@ -287,7 +313,7 @@ it('prevents duplicate Remix/Create triggers on rapid double clicks and avoids d
   expect(createdOpportunities).toHaveLength(1);
 
   vi.mocked(trackMotion).mockClear();
-  await renderBoards({ onCreateFromTrend: undefined, defaultView: 'opportunities' });
+  await renderBoards({ onCreateFromTrend: undefined });
   expect(document.querySelector('[data-opportunity="stone-gacha"]')).toBeNull();
   const oppAction = document.querySelector<HTMLButtonElement>('[data-board="opportunities"] .om-game-board-action')!;
   expect(oppAction.textContent).toContain('Play');
@@ -308,6 +334,12 @@ it('shows one pointing-hand cue on a visible top-3 CTA and dismisses automatical
   expect(hands[0].querySelector('img')?.getAttribute('src')).toBeTruthy();
   const guidedRow = hands[0].closest('.om-game-board-row')!;
   expect(guidedRow.getAttribute('data-top')).toBe('true');
+  expect(guidedRow.querySelector('.om-game-board-main')?.nextElementSibling?.contains(topAction)).toBe(true);
+  const example = document.querySelector('[data-board="opportunities"] .om-game-board-secondary-action')!;
+  const opportunity = example.closest('.om-game-board-row')!;
+  const actions = opportunity.querySelector('.om-game-board-main')?.nextElementSibling;
+  expect(actions?.classList.contains('om-game-board-action-wrap')).toBe(true);
+  expect(actions?.querySelectorAll('button')).toHaveLength(2);
   advance(5000);
   expect(document.querySelector('.om-game-board-guide-hand')).toBeNull();
 });
@@ -316,13 +348,10 @@ it('loads external H5 covers directly with no-referrer, falls back to the cover 
   const externalCards = getExternalPlayableGamesSnapshot();
   expect(externalCards.length).toBeGreaterThanOrEqual(5);
   for (const card of externalCards) {
-    expect(card.cover).toMatch(/^\/motion-api\/games\/external-cover\/ext-/);
+    expect(card.cover).toMatch(/^\/cloud-api\/games\/external-cover\/ext-/);
   }
-  const h5Chip = document.querySelector<HTMLButtonElement>('[data-playable-sort="h5_playable"]')!;
-  await act(async () => h5Chip.click());
-
   const imgs = [...document.querySelectorAll<HTMLImageElement>('[data-board="h5_playable"] .om-game-board-thumb img')];
-  expect(imgs.length).toBe(parsedExternalFeed.games.length);
+  expect(imgs.length).toBe(Math.min(parsedExternalFeed.games.length, SPREAD_ROWS));
   for (const img of imgs) {
     expect(img.getAttribute('src')).toMatch(/^https:\/\/releases\.open-design\.ai\/open-game\/feeds\/covers\//);
     expect(img.getAttribute('referrerpolicy')).toBe('no-referrer');
@@ -336,7 +365,7 @@ it('loads external H5 covers directly with no-referrer, falls back to the cover 
     imgs[2].dispatchEvent(new Event('error'));
   });
   for (const img of imgs) {
-    expect(img.getAttribute('src')).toMatch(/^\/motion-api\/games\/external-cover\/ext-/);
+    expect(img.getAttribute('src')).toMatch(/^\/cloud-api\/games\/external-cover\/ext-/);
   }
 
   act(() => {
@@ -374,9 +403,8 @@ it('keeps region select labels clean and hides custom scores, tier ratings, and 
   await act(async () => chinaOption.click());
   expect(trigger.textContent?.trim()).toBe('China');
 
-  // Blue-ocean opportunities show plain crowding status without arbitrary numeric scores or hit/template ratios.
-  const oppTab = document.querySelector<HTMLButtonElement>('[data-view-tab="opportunities"]')!;
-  await act(async () => oppTab.click());
+  // Blue-ocean opportunities (a column in the boards spread) show plain crowding status without arbitrary numeric scores or hit/template ratios.
+  expect(document.querySelector('[data-board="opportunities"]')).not.toBeNull();
   expect(document.querySelector('.om-game-opp-bar-track')).toBeNull();
   const oppBadges = [...document.querySelectorAll('.om-game-opp-badge')].map(el => el.textContent?.trim() ?? '');
   expect(oppBadges.length).toBeGreaterThan(0);
@@ -403,7 +431,6 @@ it('preloads the viewer chunk and debounces studio template prewarm on leaderboa
       onPreloadGameFeed={onPreloadGameFeed}
       trendBoardCatalog={sampleTrendCatalog}
       defaultRegion="global"
-      defaultView="playable_remix"
     />,
   ));
 
@@ -415,7 +442,7 @@ it('preloads the viewer chunk and debounces studio template prewarm on leaderboa
   await act(async () => {
     templateRow.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
   });
-  expect(onPreloadGameFeed).toHaveBeenCalledTimes(1);
+  expect(onPreloadGameFeed).not.toHaveBeenCalled();
   await act(async () => {
     templateRow.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
     vi.advanceTimersByTime(150);
@@ -423,16 +450,21 @@ it('preloads the viewer chunk and debounces studio template prewarm on leaderboa
   });
   expect(fetchMock.mock.calls.some(([url]) => String(url).includes(`/games/${encodeURIComponent(gameId)}/preview-url?warm=1`))).toBe(false);
 
-  // Sustained hover (>100ms) dispatches a warm preview-url prefetch for that template.
+  // Sustained hover (120ms) dispatches a warm preview-url prefetch for that template.
   await act(async () => {
     templateRow.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
     vi.advanceTimersByTime(120);
     await Promise.resolve();
   });
+  expect(onPreloadGameFeed).toHaveBeenCalledTimes(1);
+  const hint = document.head.querySelector<HTMLLinkElement>('link[rel="prefetch"]')!;
+  expect(hint.href).toContain(`/games/${encodeURIComponent(gameId)}/play/index.html`);
+  hint.dispatchEvent(new Event('load'));
+  expect(openedGames).toHaveLength(0);
   expect(fetchMock.mock.calls.some(([url]) => String(url).includes(`/games/${encodeURIComponent(gameId)}/preview-url?warm=1`))).toBe(true);
 });
 
-it('merges sparse (<8) external H5 games into the social chip and keeps external rows Play-only', async () => {
+it('merges sparse (<8) external H5 games into the social column and keeps external rows Play-only', async () => {
   const games = [...communityGames, ...bundledGames].filter(isMarketGame);
   const sparseExternal = getExternalPlayableGamesSnapshot().slice(0, 3);
 
@@ -446,19 +478,24 @@ it('merges sparse (<8) external H5 games into the social chip and keeps external
       onRemix={game => remixedGames.push(game)}
       trendBoardCatalog={sampleTrendCatalog}
       defaultRegion="global"
-      defaultView="playable_remix"
     />,
   ));
 
-  expect(document.querySelector('[data-playable-sort="h5_playable"]')).toBeNull();
-  const socialChip = document.querySelector<HTMLButtonElement>('[data-playable-sort="social"]')!;
-  expect(socialChip.textContent?.trim()).toBe('Social & H5 playable');
+  expect(document.querySelector('[data-board-chip="h5_playable"]')).toBeNull();
+  expect(document.querySelector('[data-board="h5_playable"]')).toBeNull();
+  expect(boardChip('social').textContent?.trim()).toBe('Social & H5 playable');
+  expect(document.querySelector('[data-board="social"]')?.getAttribute('aria-label')).toBe('Social & H5 playable');
 
-  await act(async () => socialChip.click());
-  for (const ext of sparseExternal) {
-    const row = document.querySelector<HTMLElement>(`[data-board="social"] .om-game-board-row[data-game-id="${ext.id}"]`);
-    expect(row).not.toBeNull();
-    expect(row?.querySelector('[data-action="play"]')).not.toBeNull();
-    expect(row?.querySelector('[data-action="remix"]')).toBeNull();
+  // The merged column is capped at SPREAD_ROWS like every other column, but social rows give way so
+  // every merged H5 game stays on the page, in order, after the social rows. Each one is Play-only.
+  const sparseIds = new Set(sparseExternal.map(ext => ext.id));
+  const socialRows = [...document.querySelectorAll<HTMLElement>('[data-board="social"] .om-game-board-row')];
+  expect(socialRows.length).toBeLessThanOrEqual(SPREAD_ROWS);
+  const externalRows = socialRows.filter(row => sparseIds.has(row.getAttribute('data-game-id')!));
+  expect(externalRows.map(row => row.getAttribute('data-game-id'))).toEqual(sparseExternal.map(ext => ext.id));
+  expect(socialRows.slice(-externalRows.length)).toEqual(externalRows);
+  for (const row of externalRows) {
+    expect(row.querySelector('[data-action="play"]')).not.toBeNull();
+    expect(row.querySelector('[data-action="remix"]')).toBeNull();
   }
 });

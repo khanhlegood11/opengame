@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ModelViewerElement } from '@google/model-viewer';
-import { Button } from 'open-design-ui/button';
-import { Slider } from 'open-design-ui/slider';
-import { Select } from '../components/ui/Select';
-import { Skeleton } from '../components/ui/Skeleton';
+import { Button } from 'open-design-ui-studio/button';
+import { Slider } from 'open-design-ui-studio/slider';
+import { AssetChoice } from './AssetChoice';
+import { SkeletonBlock as Skeleton } from 'open-design-ui-studio/skeleton';
 import { useI18n } from '../i18n/I18n';
-import { InspectorAction } from './gameAssetPreview/InspectorControls';
+import { RiPlayFill, RiPauseFill } from 'open-design-ui-studio/icons';
 import { loadModelPreviewSource, offlineMessage } from './modelPreviewSource';
 import './modelAssetPreview.css';
 
-type Props = { src: string; title: string; animation?: string; active?: boolean };
+type Props = { src: string; title: string; animation?: string; active?: boolean; onSettled?: () => void };
 
 export function ModelAssetPreview({ active = true, ...props }: Props) {
   const root = useRef<HTMLDivElement>(null);
@@ -33,7 +33,7 @@ export function ModelAssetPreview({ active = true, ...props }: Props) {
   return <div ref={root} className="om-game-preview-inspector">{active && visible && <ModelStage key={props.src} {...props} />}</div>;
 }
 
-function ModelStage({ src, title, animation }: Props) {
+function ModelStage({ src, title, animation, onSettled }: Props) {
   const { t, locale, formatNumber } = useI18n();
   const stage = useRef<HTMLDivElement>(null);
   const viewer = useRef<ModelViewerElement | null>(null);
@@ -45,6 +45,7 @@ function ModelStage({ src, title, animation }: Props) {
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [speed, setSpeed] = useState('1');
+  useEffect(() => { if (clips || error) onSettled?.(); }, [clips, error, onSettled]);
   const hint = t('Drag to orbit. Scroll or pinch to zoom.');
   const seconds = useMemo(() => new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }), [locale]);
   const clipOptions = useMemo(() => clips?.map(value => ({ value, label: value })) ?? [], [clips]);
@@ -165,17 +166,17 @@ function ModelStage({ src, title, animation }: Props) {
     setTime(value);
   }
   return <>
-    <div className="om-model-stage om-inspector-stage motion-asset-stage" ref={stage} title={hint} aria-busy={!error && !clips}>
-      {error ? <div className="om-empty" role="status"><span>{t(error)}</span><Button type="button" variant="ghost" onClick={() => { setError(''); setAttempt(n => n + 1); }}>{t('Retry')}</Button></div>
+    <div className="om-model-stage om-inspector-stage bg-(--od-inset)" ref={stage} title={hint} aria-busy={!error && !clips}>
+      {error ? <div className="grid justify-items-center gap-2 text-(--od-muted)" role="status"><span>{t(error)}</span><Button type="button" variant="ghost" onClick={() => { setError(''); setAttempt(n => n + 1); }}>{t('Retry')}</Button></div>
         : !clips && <Skeleton className="absolute inset-0" />}
     </div>
     {clips && clips.length > 0 && <div className="om-inspector-footer">
       <div className="om-inspector-options">
-        {clips.length > 1 && <Select className="om-inspector-select" label={t('Animation')} value={selection.name} options={clipOptions} onCommit={name => setSelection({ name, requested: false })} modal={false} />}
-        <Select className="om-inspector-select" label={t('Playback speed')} value={speed} options={speedOptions} onCommit={setSpeed} modal={false} />
+        {clips.length > 1 && <AssetChoice label={t('Animation')} value={selection.name} options={clipOptions} onCommit={name => setSelection({ name, requested: false })} />}
+        <AssetChoice label={t('Playback speed')} value={speed} options={speedOptions} onCommit={setSpeed} />
       </div>
       <div className="om-inspector-transport">
-        <InspectorAction label={t(playing ? 'Pause' : 'Play')} icon={playing ? 'pause-fill' : 'play-fill'} onClick={togglePlayback} />
+        <Button variant="ghost" aria-label={t(playing ? 'Pause' : 'Play')} icon={playing ? <RiPauseFill /> : <RiPlayFill />} onClick={togglePlayback} />
         <Slider className="flex-1" label={t('Animation position')} min={0} max={duration || 1} step={0.01} value={Math.min(time, duration)} disabled={!duration} onPreview={seek} onCommit={seek} />
         <span className="om-inspector-counter">{seconds.format(time)} / {t('{value}s', { value: seconds.format(duration) })}</span>
       </div>

@@ -5,15 +5,15 @@ import { briefMarkdown, scriptOutline } from '../../../../shared/scenario-conten
 import { scenarioStepPrompt } from '../../../../shared/scenario-prompts';
 import { findOutputIteration, type StepIteration } from '../../../../shared/scenario-runs';
 import type { ScenarioBriefField } from '../../../../shared/scenarios';
-import { MenuItem, Select } from '../../components/ui';
+import { MenuItem } from '../../components/ui';
 import { CoverPlaceholder } from '../../components/ui/CoverPlaceholder';
-import { FilterChip } from '../../components/ui/FilterChip';
 import { FieldInput, FieldTextarea } from '../../components/ui/FormField';
+import { BriefChoiceField } from './BriefChoiceField';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
+import { gemini4Spotlight } from '../../motion/gemini4Spotlight';
 import { gemini4Videos } from '../../motion/gemini4Videos';
-import { findModelHub } from '../../motion/modelHubs';
 import { useIntegrationInfo } from '../../motion/useIntegrationInfo';
 import { useMediaCatalog } from '../../motion/useMediaCatalog';
 import { briefSnapshot, formatBriefFieldValue } from '../briefVersion';
@@ -79,7 +79,7 @@ export function BriefStep({
   const isBlackFriday = scenario.id === 'black-friday';
   const isAiInfluencer = scenario.id === 'ai-influencer';
 
-  const geminiHub = useMemo(() => (isGemini ? findModelHub('gemini-4') : null), [isGemini]);
+  const geminiHub = isGemini ? gemini4Spotlight : null;
   const { catalog: geminiCatalog, failed: geminiCatalogFailed, retry: retryGeminiCatalog } = useMediaCatalog(active && isGemini);
 
   const [values, setValues] = useState<Record<string, string | string[]>>(() =>
@@ -349,8 +349,8 @@ export function BriefStep({
 
   // Gemini 4 Neon availability & inspiration
   const geminiInspiration = useMemo(
-    () => (geminiHub?.videos ?? gemini4Videos).slice(0, 8),
-    [geminiHub],
+    () => gemini4Videos.slice(0, 8),
+    [],
   );
   const geminiServedModels = useMemo(() => {
     if (!geminiHub || !geminiCatalog) return [];
@@ -386,87 +386,49 @@ export function BriefStep({
     </>
   );
 
+  const hasSourceUrl = typeof values.pageUrl === 'string' && values.pageUrl.trim().length > 0;
+
   const renderField = (field: ScenarioBriefField) => {
     const raw = values[field.id];
     const stringVal = typeof raw === 'string' ? raw : '';
     const arrayVal = Array.isArray(raw) ? raw : [];
-    const missingRequired = Boolean(field.required && (field.kind === 'list' || field.kind === 'multi' ? arrayVal.length === 0 : !stringVal.trim()));
+    const effectiveRequired = Boolean(field.required && !hasSourceUrl);
+    const missingRequired = Boolean(effectiveRequired && (field.kind === 'list' || field.kind === 'multi' ? arrayVal.length === 0 : !stringVal.trim()));
+
+    const sharedInputProps = {
+      id: `brief-${scenario.id}-${field.id}`,
+      value: stringVal,
+      maxLength: field.maxLength,
+      placeholder: field.placeholder ? t(field.placeholder) : undefined,
+      required: effectiveRequired,
+      onFocus: () => { activeFieldRef.current = field.id; },
+      onBlur: () => {
+        activeFieldRef.current = null;
+        if (dirtyFieldsRef.current.size > 0) flushInBackground();
+      },
+      onChange: (e: { target: { value: string } }) => updateField(field.id, e.target.value),
+    };
 
     return (
       <div key={field.id} className="om-step-field" data-brief-field={field.id}>
         <div className="om-step-field-label-row">
-          <label className="om-step-field-label" htmlFor={`brief-${scenario.id}-${field.id}`}>
+          <label className="om-step-field-label" htmlFor={sharedInputProps.id}>
             {t(field.label)}
-            {field.required && <span className="om-step-required" aria-hidden="true">*</span>}
+            {effectiveRequired && <span className="om-step-required" aria-hidden="true">*</span>}
           </label>
           {missingRequired && <span className="om-step-field-hint">{t('Required')}</span>}
         </div>
 
         {field.kind === 'textarea' && (
-          <FieldTextarea
-            id={`brief-${scenario.id}-${field.id}`}
-            className="om-step-textarea"
-            rows={3}
-            value={stringVal}
-            maxLength={field.maxLength}
-            placeholder={field.placeholder ? t(field.placeholder) : undefined}
-            required={field.required}
-            onFocus={() => { activeFieldRef.current = field.id; }}
-            onBlur={() => {
-              activeFieldRef.current = null;
-              if (dirtyFieldsRef.current.size > 0) flushInBackground();
-            }}
-            onChange={e => updateField(field.id, e.target.value)}
-          />
+          <FieldTextarea {...sharedInputProps} className="om-step-textarea" rows={3} />
         )}
 
         {(field.kind === 'text' || field.kind === 'url' || field.kind === 'price') && (
-          <FieldInput
-            id={`brief-${scenario.id}-${field.id}`}
-            className="om-step-input"
-            type={field.kind === 'url' ? 'url' : 'text'}
-            value={stringVal}
-            maxLength={field.maxLength}
-            placeholder={field.placeholder ? t(field.placeholder) : undefined}
-            required={field.required}
-            onFocus={() => { activeFieldRef.current = field.id; }}
-            onBlur={() => {
-              activeFieldRef.current = null;
-              if (dirtyFieldsRef.current.size > 0) flushInBackground();
-            }}
-            onChange={e => updateField(field.id, e.target.value)}
-          />
+          <FieldInput {...sharedInputProps} className="om-step-input" type={field.kind === 'url' ? 'url' : 'text'} />
         )}
 
-        {field.kind === 'select' && field.options && (
-          <Select
-            label={t(field.label)}
-            value={stringVal || field.options[0]?.id || ''}
-            options={field.options.map(opt => ({ value: opt.id, label: t(opt.label) }))}
-            onCommit={next => updateField(field.id, next)}
-          />
-        )}
-
-        {field.kind === 'multi' && field.options && (
-          <div className="om-step-chip-list" role="group" aria-label={t(field.label)}>
-            {field.options.map(opt => {
-              const selected = arrayVal.includes(opt.id);
-              return (
-                <FilterChip
-                  key={opt.id}
-                  active={selected}
-                  onClick={() => {
-                    const next = selected
-                      ? arrayVal.filter(id => id !== opt.id)
-                      : [...arrayVal, opt.id];
-                    updateField(field.id, next);
-                  }}
-                >
-                  {t(opt.label)}
-                </FilterChip>
-              );
-            })}
-          </div>
+        {(field.kind === 'select' || field.kind === 'multi') && (
+          <BriefChoiceField field={field} stringVal={stringVal} arrayVal={arrayVal} t={t} onUpdate={updateField} />
         )}
 
         {field.kind === 'list' && (

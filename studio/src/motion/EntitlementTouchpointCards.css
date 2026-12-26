@@ -1,0 +1,97 @@
+/* Borderless tonal fills per shared design-system contract (no outer borders or nested strokes). */
+.om-entitlement-gate:not([data-generation-offer]) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-10);
+  width: 100%;
+  padding: var(--od-space-12) var(--od-space-14);
+  border: 0;
+  border-radius: var(--od-radius-xl);
+  background: var(--od-inset);
+}
+
+.om-entitlement-gate[data-generation-offer] {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.om-entitlement-gate-secondary {
+  grid-column: 1 / -1;
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--od-neutral-n4);
+  font-size: var(--od-text-xs);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.om-entitlement-gate-secondary:hover {
+  color: var(--od-neutral-n0);
+}
+
+.om-entitlement-gate[data-tone="warning"] {
+  background: color-mix(in srgb, var(--od-warning) 12%, var(--od-inset));
+}
+
+.om-entitlement-gate-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--od-text-sm);
+  line-height: 1.45;
+}
+
+.om-entitlement-gate-copy strong {
+  font-size: var(--od-text-sm);
+  font-weight: var(--od-weight-semibold);
+  color: var(--od-text);
+}
+
+.om-entitlement-gate-copy p {
+  margin: 0;
+  font-size: var(--od-text-xs);
+}
+
+.om-entitlement-gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.om-assets-guest-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 12px;
+  max-width: 420px;
+  margin: 72px auto;
+  padding: 32px 24px;
+  border: 0;
+  border-radius: var(--od-radius-xl);
+  background: var(--od-inset);
+}
+
+.om-assets-guest-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--od-radius-xl);
+  display: grid;
+  place-items: center;
+  color: var(--od-text);
+  background: color-mix(in srgb, var(--od-text) 8%, transparent);
+}
+
+.om-assets-guest-empty h2 {
+  margin: 0;
+}
+
+.om-assets-guest-empty p {
+  margin: 0;
+  font-size: var(--od-text-sm);
+  line-height: 1.5;
+}

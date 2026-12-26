@@ -401,7 +401,7 @@ it('uses neutral global geographic labels instead of domestic/overseas phrasing 
   expect(Object.values(leaderboardUiMessages['zh-CN']).every(value => !value.includes('海外'))).toBe(true);
   expect(leaderboardUiMessages.ja['Global H5']).toBe('グローバル H5');
   expect(leaderboardUiMessages.ja['Global H5 playable']).toBe('グローバル H5 即プレイ');
-  expect(getExternalPlayableGamesSnapshot().every(game => !game.cover || game.cover.startsWith('/motion-api/games/external-cover/'))).toBe(true);
+  expect(getExternalPlayableGamesSnapshot().every(game => !game.cover || game.cover.startsWith('/cloud-api/games/external-cover/'))).toBe(true);
 });
 
 it('admits scoped releases.open-design.ai feed covers and circuit-breaks dead cover origins without punishing healthy CDNs', () => {
@@ -538,4 +538,14 @@ it('folds sparse (<8) external H5 games into the social board and keeps >=8 stan
   expect(mergedSocial.entries.length).toBe(sparseSocialCount + 3);
   expect(mergedSocial.entries.map(e => e.rank)).toEqual(mergedSocial.entries.map((_, i) => i + 1));
   expect(mergedSocial.entries.slice(-3).map(e => e.game.id)).toEqual(sparseExternal.map(g => g.id));
+});
+
+it('keeps missing and invalid creation dates last in input order and omits invalid date metrics', () => {
+  const game = bundledGames[0];
+  const dates = ['not-a-date', '2026-02-28T12:00:00Z', '', '2026-02-30', '2026-03-01'];
+  const games = dates.map((createdAt, index) => ({ ...game, id: String(index), createdAt }));
+  const { entries } = board('new', games);
+  expect(entries.map(({ game, metric }) => [game.id, metric.value])).toEqual([
+    ['4', dates[4]], ['1', dates[1]], ['0', ''], ['2', ''], ['3', ''],
+  ]);
 });

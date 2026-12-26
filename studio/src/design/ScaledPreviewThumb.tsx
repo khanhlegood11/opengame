@@ -1,11 +1,13 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import './design.css';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Skeleton } from '../components/ui/Skeleton';
 import { CoverPlaceholder } from '../components/ui/CoverPlaceholder';
 import { findScrollContainer, observeScrollActivity } from '../utils/scrollActivity';
 
 const VIRTUAL_WIDTH = 960;
 const VIRTUAL_HEIGHT = 600;
-export const MAX_ACTIVE_THUMBS = 12;
+export const MAX_ACTIVE_THUMBS = 16;
+const READY_FALLBACK_MS = 500;
 const STAGGER_BATCH_SIZE = 2;
 const STAGGER_TICK_MS = 32;
 
@@ -165,7 +167,7 @@ function updateThumbSlotHover(id: string, hovered: boolean): void {
 }
 
 function withThumbParam(src: string): string {
-  if (!src.startsWith('/motion-api/design/')) return src;
+  if (!src.startsWith('/motion-api/design/') || /[?&]thumb=1(?:&|$)/.test(src)) return src;
   return src.includes('?') ? `${src}&thumb=1` : `${src}?thumb=1`;
 }
 
@@ -183,6 +185,10 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   brandedFallback = false,
   active = true,
   playOnHover = true,
+  viewport,
+  crop,
+  className = 'om-design-card-thumb',
+  overlay,
 }: {
   src: string;
   title: string;
@@ -190,6 +196,13 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   brandedFallback?: boolean;
   active?: boolean;
   playOnHover?: boolean;
+  /** The page's own size, when it is not the default card page. */
+  viewport?: { width: number; height: number };
+  /** The part of the page the thumbnail shows, in page pixels, scaled to the thumbnail's width. */
+  crop?: { x: number; y: number; width: number };
+  className?: string;
+  /** Drawn over the page once it has loaded. */
+  overlay?: ReactNode;
 }) {
   const instanceId = useId();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -208,6 +221,16 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   // of reusing the preserved element whose animation frames and GL contexts stopped.
   const [iframeEpoch, setIframeEpoch] = useState(0);
   const disposedRef = useRef(false);
+  const readyFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearReadyFallback = useCallback(() => {
+    if (readyFallbackTimerRef.current !== null) {
+      clearTimeout(readyFallbackTimerRef.current);
+      readyFallbackTimerRef.current = null;
+    }
+  }, []);
+  const pageWidth = viewport?.width ?? VIRTUAL_WIDTH;
+  const pageHeight = viewport?.height ?? VIRTUAL_HEIGHT;
+  const shownWidth = crop?.width ?? pageWidth;
 
   const waitForReady = brandedFallback && src?.startsWith('/motion-api/design/catalog/templates/');
   const thumbSrc = useMemo(
@@ -216,6 +239,12 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   );
 
   useEffect(() => subscribePageVisibility(setPageVisible), []);
+  // Another page loads in the same frame: it is not shown until it has loaded.
+  useEffect(() => {
+    clearReadyFallback();
+    setLoaded(false);
+    return clearReadyFallback;
+  }, [thumbSrc, clearReadyFallback]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -223,7 +252,7 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
     const updateScale = () => {
       const width = el.getBoundingClientRect().width;
       if (width > 0) {
-        const nextScale = width / VIRTUAL_WIDTH;
+        const nextScale = width / shownWidth;
         setScale(prev => (Math.abs(prev - nextScale) > 0.002 ? nextScale : prev));
       }
     };
@@ -264,6 +293,9 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
         }
       });
     });
+    const observerRoot = scrollHost && scrollHost !== document.documentElement && scrollHost !== document.body
+      ? scrollHost
+      : null;
     const io = new IntersectionObserver(entries => {
       const inView = entries.some(e => e.isIntersecting);
       inViewRef.current = inView;
@@ -271,7 +303,7 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
       cancelSettledThumb(instanceId);
       setVisible(inView);
       if (!inView) setLoaded(false);
-    }, { rootMargin: '40px' });
+    }, { root: observerRoot, rootMargin: '0px' });
     io.observe(el);
     return () => {
       cancelSettledThumb(instanceId);
@@ -279,7 +311,7 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
       io.disconnect();
       ro?.disconnect();
     };
-  }, [active, pageVisible, instanceId]);
+  }, [active, pageVisible, instanceId, shownWidth]);
 
   const wantMount = Boolean(active && pageVisible && visible && thumbSrc);
 
@@ -331,13 +363,22 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   }, [shouldMount, thumbSrc, iframeEpoch]);
 
   useEffect(() => {
-    if (!shouldMount || !waitForReady) return;
+    if (!shouldMount || !waitForReady) {
+      clearReadyFallback();
+      return;
+    }
     const receiveReady = (event: MessageEvent) => {
-      if (event.source === iframeRef.current?.contentWindow && event.data?.type === 'om:thumb-ready') setLoaded(true);
+      if (event.source === iframeRef.current?.contentWindow && event.data?.type === 'om:thumb-ready') {
+        clearReadyFallback();
+        setLoaded(true);
+      }
     };
     window.addEventListener('message', receiveReady);
-    return () => window.removeEventListener('message', receiveReady);
-  }, [shouldMount, waitForReady]);
+    return () => {
+      clearReadyFallback();
+      window.removeEventListener('message', receiveReady);
+    };
+  }, [shouldMount, waitForReady, clearReadyFallback]);
 
   const setPlaying = (play: boolean) => {
     hoveredRef.current = play;
@@ -358,7 +399,15 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   };
 
   const handleIframeLoad = () => {
-    if (!waitForReady) setLoaded(true);
+    if (!waitForReady) {
+      setLoaded(true);
+    } else {
+      clearReadyFallback();
+      readyFallbackTimerRef.current = setTimeout(() => {
+        readyFallbackTimerRef.current = null;
+        setLoaded(true);
+      }, READY_FALLBACK_MS);
+    }
     if (hoveredRef.current && playOnHover) {
       try {
         iframeRef.current?.contentWindow?.postMessage({ type: 'om:thumb-play', play: true }, '*');
@@ -369,7 +418,7 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   return (
     <div
       ref={hostRef}
-      className="om-design-card-thumb"
+      className={className}
       data-loaded={loaded}
       onMouseEnter={() => setPlaying(true)}
       onMouseLeave={() => setPlaying(false)}
@@ -382,19 +431,19 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
             ref={iframeRef}
             title={title}
             src={thumbSrc}
-            loading="lazy"
             sandbox="allow-scripts"
             tabIndex={-1}
             onLoad={handleIframeLoad}
             style={{
-              width: VIRTUAL_WIDTH,
-              height: VIRTUAL_HEIGHT,
-              transform: `scale(${scale})`,
+              width: pageWidth,
+              height: pageHeight,
+              transform: crop ? `scale(${scale}) translate(${-crop.x}px, ${-crop.y}px)` : `scale(${scale})`,
               opacity: loaded ? 1 : 0,
             }}
           />
         </div>
       )}
+      {loaded && overlay}
       {badge && <span className="om-design-thumb-badge">{badge}</span>}
     </div>
   );

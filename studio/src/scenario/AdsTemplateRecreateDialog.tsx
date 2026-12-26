@@ -1,34 +1,25 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Dialog } from '@base-ui/react/dialog';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { assetMediaUrl, type AssetReference } from '../../../shared/asset-library';
 import type { ScenarioId } from '../../../shared/scenarios';
+import { useDialogBehavior } from '../components/ui/useDialogBehavior';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { uploadLibraryAsset } from '../motion/assetClient';
-import { reportAdsClick, reportAdsRecreateModalShown, reportAdsReferenceUpload } from './adsTracking';
+import '../motion/sceneDiscovery.css';
+import { reportAdsClick, reportAdsDismiss, reportAdsRecreateModalShown, reportAdsRecreateV2Click } from './adsTracking';
+import { resolveCuratedTemplateTrackingModality } from './adsTemplateLayout';
+import { formatKitStyleTitle } from './adsKitStyleCatalog';
 import type { CuratedAdTemplate } from './curatedAdTemplates';
-import {
-  COMMERCE_SIZE_SPECS,
-  GAME_SIZE_SPECS,
-  type CommerceSizeSpec,
-  type GameSizeSpec,
-  type OutputSizeSpec,
-} from './gameMarketingTemplates';
+import { MARKETPLACE_TEMPLATE_IDS } from './marketplaceImageTemplates';
 
-function resolveInitialGameSpec(template: CuratedAdTemplate, initialAspect?: string): GameSizeSpec {
-  if (template.id.includes('-offer-')) return GAME_SIZE_SPECS[0];
-  if (initialAspect === '9:16') return GAME_SIZE_SPECS[2];
-  if (initialAspect === '1:1') return GAME_SIZE_SPECS[3];
-  if (initialAspect === '3:4') return GAME_SIZE_SPECS[0];
-  return GAME_SIZE_SPECS[4];
-}
-
-function resolveInitialCommerceSpec(template: CuratedAdTemplate, initialAspect?: string): CommerceSizeSpec {
-  const ratio = initialAspect ?? template.aspect ?? '3:4';
-  return COMMERCE_SIZE_SPECS.find(spec => spec.ratio === ratio) ?? COMMERCE_SIZE_SPECS[0];
-}
+const RATIO_META: Record<string, { css: string; portrait?: boolean }> = {
+  '3:4': { css: '3 / 4', portrait: true },
+  '9:16': { css: '9 / 16', portrait: true },
+  '1:1': { css: '1 / 1' },
+  '16:9': { css: '16 / 9' },
+};
 
 export type RecreateSinglePayload = {
   template: CuratedAdTemplate;
@@ -36,570 +27,559 @@ export type RecreateSinglePayload = {
   sellingPoint: string;
   priceTag: string;
   aspect: string;
-  specId?: string;
-  specSummary?: string;
-  sizePack?: 'single' | 'multi-store' | 'multi-channel';
   customProductPreview?: string | null;
   uploadedReference?: { reference: AssetReference; name: string } | null;
 };
 
+export type AdsTemplateDraft = {
+  templateId: string;
+  brand: string;
+  sellingPoint: string;
+  priceTag: string;
+  selectedSpecId: string;
+  sizePack: 'single' | 'multi-channel';
+  uploadedReference: { reference: AssetReference; name: string } | null;
+};
+
+/**
+ * Marketing Studio template preview lightbox — shares the frosted-glass
+ * ModelHub / Community showcase lightbox visual language (`om-hub-lightbox`).
+ */
 export function AdsTemplateRecreateDialog({
+  draft,
   template,
   initialAspect,
+  currentIndex,
+  totalCount,
+  onStep,
   onClose,
   onCreateSingle,
   onUpgradeToKit,
 }: {
   template: CuratedAdTemplate;
   initialAspect?: string;
+  currentIndex?: number;
+  totalCount?: number;
+  onStep?: (delta: -1 | 1) => void;
+  draft?: RefObject<AdsTemplateDraft | null>;
   onClose: () => void;
-  onCreateSingle: (payload: RecreateSinglePayload) => void;
-  onUpgradeToKit?: (scenarioId: ScenarioId, payload: RecreateSinglePayload) => void;
+  onCreateSingle?: (payload: RecreateSinglePayload) => void;
+  onUpgradeToKit: (scenarioId: ScenarioId, payload: RecreateSinglePayload) => void;
   onOpenSkill?: (skillId: string) => void;
 }) {
-  const { locale } = useI18n();
+  const { t, locale } = useI18n();
   const isZh = locale.toLowerCase().startsWith('zh');
-  const isGameTemplate = template.id.startsWith('game-tpl-');
-  const availableSpecs: readonly OutputSizeSpec[] = isGameTemplate ? GAME_SIZE_SPECS : COMMERCE_SIZE_SPECS;
-
-  const [brand, setBrand] = useState('');
-  const [sellingPoint, setSellingPoint] = useState('');
-  const [priceTag, setPriceTag] = useState('');
-  const [selectedSpecId, setSelectedSpecId] = useState<string>(() =>
-    isGameTemplate
-      ? resolveInitialGameSpec(template, initialAspect).id
-      : resolveInitialCommerceSpec(template, initialAspect).id,
-  );
-  const [sizePack, setSizePack] = useState<'single' | 'multi-store' | 'multi-channel'>('single');
-  const [uploadedPreview, setUploadedPreview] = useState<string | null>(null);
-  const [uploadedName, setUploadedName] = useState<string>('');
-  const [uploadedReference, setUploadedReference] = useState<{ reference: AssetReference; name: string } | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const shownTemplateRef = useRef<string | null>(null);
+  const isVideoTemplate = Boolean(template.previewVideo) || template.createModality === 'video';
+  const templateTrackingModality = resolveCuratedTemplateTrackingModality(template);
+  const templateLegacyModality: 'image' | 'video' = templateTrackingModality === 'video' ? 'video' : 'image';
+  const dismissWith = useCallback((reason: 'close_button' | 'backdrop' | 'escape_key') => {
+    reportAdsDismiss('template_detail', reason, { templateId: template.id, modality: templateTrackingModality });
+    onClose();
+  }, [onClose, template.id, templateTrackingModality]);
+  const dismissByEscape = useCallback(() => dismissWith('escape_key'), [dismissWith]);
+  useDialogBehavior({ open: true, containerRef: dialogRef, onClose: dismissByEscape });
+  const localizedTitle = t(template.titleEn);
+  const kitStyleTitle = (isVideoTemplate || MARKETPLACE_TEMPLATE_IDS.has(template.id))
+    ? localizedTitle
+    : formatKitStyleTitle(template, t);
+
+  const defaultPrompt = (isZh && template.promptZh)
+    ? template.promptZh
+    : (template.promptEn || (template.subEn ? t(template.subEn) : ''));
+  const [promptText, setPromptText] = useState(defaultPrompt);
+  const [copied, setCopied] = useState(false);
+  const [promptExpanded, setPromptExpanded] = useState(false);
+  const [productPhoto, setProductPhoto] = useState<{
+    previewUrl: string;
+    name: string;
+    uploading: boolean;
+    uploaded: { reference: AssetReference; name: string } | null;
+    error: string | null;
+    file: File | null;
+  } | null>(() => {
+    const existing = draft?.current?.uploadedReference;
+    return existing
+      ? {
+          previewUrl: assetMediaUrl(existing.reference.assetId, existing.reference.versionId),
+          name: existing.name,
+          uploading: false,
+          uploaded: existing,
+          error: null,
+          file: null,
+        }
+      : null;
+  });
+  const productInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setPromptText(defaultPrompt);
+    setCopied(false);
+  }, [template.id, defaultPrompt]);
+
+  useEffect(() => {
+    return () => {
+      if (productPhoto?.previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(productPhoto.previewUrl);
+      }
+    };
+  }, [productPhoto?.previewUrl]);
+
+  const uploadProductFile = async (file: File, reusePreviewUrl?: string) => {
+    const displayName = file.name?.trim() || t('pasted-product.png');
+    let previewUrl = reusePreviewUrl;
+    if (!previewUrl) {
+      if (productPhoto?.previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(productPhoto.previewUrl);
+      }
+      previewUrl = URL.createObjectURL(file);
+    }
+    setProductPhoto({ previewUrl, name: displayName, uploading: true, uploaded: null, error: null, file });
+    try {
+      const asset = await uploadLibraryAsset(file);
+      const uploaded = {
+        reference: { type: 'asset' as const, assetId: asset.id, versionId: asset.currentVersionId },
+        name: asset.name || displayName,
+      };
+      setProductPhoto(prev =>
+        prev && prev.previewUrl === previewUrl
+          ? { ...prev, uploading: false, uploaded, error: null, file: null }
+          : prev,
+      );
+    } catch {
+      const errorMessage = t('Could not upload {name}', { name: displayName });
+      setProductPhoto(prev =>
+        prev && prev.previewUrl === previewUrl
+          ? { ...prev, uploading: false, uploaded: null, error: errorMessage }
+          : prev,
+      );
+    }
+  };
+
+  const handleProductFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !file.type.startsWith('image/')) return;
+    await uploadProductFile(file);
+  };
 
   useEffect(() => {
     if (shownTemplateRef.current === template.id) return;
     shownTemplateRef.current = template.id;
-    reportAdsRecreateModalShown(template.id);
-  }, [template.id]);
+    reportAdsRecreateModalShown(template.id, templateTrackingModality);
+  }, [template.id, templateTrackingModality]);
 
-  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    const cleanName = file.name.replace(/\.[^.]+$/, '');
-    setUploadedName(cleanName);
-    setUploadError(null);
-    if (!brand.trim()) {
-      setBrand(cleanName.slice(0, 24));
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setUploadedPreview(reader.result);
+  const canCycle = Boolean(onStep && totalCount && totalCount > 1);
+
+  const stepShowcase = useCallback((delta: -1 | 1) => {
+    reportAdsClick('ads_recreate', delta < 0 ? 'detail_previous' : 'detail_next', {
+      templateId: template.id,
+      modality: templateLegacyModality,
+      workTypeHint: templateTrackingModality,
+      ...(typeof currentIndex === 'number' ? { position: currentIndex } : {}),
+    });
+    onStep?.(delta);
+  }, [currentIndex, onStep, template.id, templateLegacyModality, templateTrackingModality]);
+
+  useEffect(() => {
+    if (!canCycle) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isEditing = target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT';
+      if (isEditing) return;
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        stepShowcase(-1);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        stepShowcase(1);
       }
     };
-    reader.readAsDataURL(file);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canCycle, stepShowcase]);
 
-    setUploading(true);
-    try {
-      const asset = await uploadLibraryAsset(file);
-      const ref: AssetReference = { assetId: asset.id, versionId: asset.currentVersionId };
-      setUploadedReference({ reference: ref, name: asset.name || cleanName });
-      setUploadedPreview(assetMediaUrl(asset.id, asset.currentVersionId));
-      reportAdsReferenceUpload(1, 1);
-    } catch {
-      setUploadedReference(null);
-      setUploadError(isZh ? '商品图上传失败，请重试或进入工作台后再上传' : 'Upload failed. Retry or upload inside the studio.');
-      reportAdsReferenceUpload(1, 0);
-    } finally {
-      setUploading(false);
-    }
+  const handleCopyPrompt = () => {
+    if (!promptText.trim()) return;
+    reportAdsClick('ads_recreate', 'copy_prompt', {
+      templateId: template.id,
+      modality: templateLegacyModality,
+      workTypeHint: templateTrackingModality,
+      promptEdited: promptText !== defaultPrompt,
+    });
+    void navigator.clipboard?.writeText(promptText).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    }).catch(() => {
+      // fail-open: clipboard access may be restricted in non-HTTPS or denied browser contexts
+    });
   };
 
-  const applySample = (kind: 'serum' | 'tote' | 'monolith' | 'kitefall') => {
-    if (kind === 'monolith') {
-      setBrand('PALE MERIDIAN');
-      setSellingPoint(
-        isZh
-          ? '雪谷发光巨构与红围巾独行骑士，自动覆盖 1024×500 / 1:1 / 462×174 全商店比例'
-          : 'Colossal golden monolith & crimson-scarf rider across all store ratios',
-      );
-      setPriceTag(isZh ? '免费试玩' : 'Play Free');
-      return;
-    }
-    if (kind === 'kitefall') {
-      setBrand('KITEFALL');
-      setSellingPoint(
-        isZh
-          ? '御风女剑士跃过金色日落浮空岛，3 秒强动作钩子 + 立即试玩引导'
-          : 'Wind-borne swordswoman gliding over sunlit floating islands · 3s hook',
-      );
-      setPriceTag(isZh ? 'TapTap 预约' : 'Wishlist Now');
-      return;
-    }
-    if (kind === 'serum') {
-      setBrand(isZh ? 'LUMEN 琥珀焕亮精华' : 'LUMEN Amber Glow Serum');
-      setSellingPoint(isZh ? '3 秒吸收不粘腻，早 C 晚 A 焕亮礼盒限时立减' : 'Instant glow hydration · Limited gift edition');
-      setPriceTag(isZh ? '¥299' : '$48');
-      return;
-    }
-    setBrand(isZh ? 'NORTHLINE 假日皮质托特包' : 'NORTHLINE Weekender Tote');
-    setSellingPoint(isZh ? '头层小牛皮与黄铜五金，16 寸登机大容量' : 'Full-grain Italian leather · Fits 16" laptop');
-    setPriceTag(isZh ? '¥599' : '$79');
-  };
+  const aspect = initialAspect ?? template.aspect ?? '3:4';
+  const displayRatio = isVideoTemplate ? '9:16' : aspect;
+  const ratioInfo = RATIO_META[displayRatio] ?? RATIO_META['3:4'];
+  const sourceChip = isVideoTemplate
+    ? template.ugcTrack === 'tiktok'
+      ? 'TikTok'
+      : 'UGC'
+    : template.brand || t('Marketing Kit');
+  const indexLabel =
+    typeof currentIndex === 'number' && currentIndex >= 0 && typeof totalCount === 'number' && totalCount > 0
+      ? `${String(currentIndex + 1).padStart(2, '0')} / ${String(totalCount).padStart(2, '0')}`
+      : sourceChip;
 
-  const activeSpec = availableSpecs.find(spec => spec.id === selectedSpecId) ?? availableSpecs[0];
-  const aspect = activeSpec.ratio;
   const targetScenarioId: ScenarioId = template.scenarioId ?? 'black-friday';
-  const activeSpecSummary = isZh
-    ? `${activeSpec.zhTitle} · ${activeSpec.ratio}（${activeSpec.zhDesc}）`
-    : `${activeSpec.enTitle} · ${activeSpec.ratio} (${activeSpec.enDesc})`;
-
-  const payload: RecreateSinglePayload = {
-    template,
-    brand: brand.trim() || template.brand,
-    sellingPoint: sellingPoint.trim() || (isZh ? template.subZh : template.subEn),
-    priceTag: priceTag.trim(),
+  const promptWasEdited = promptText !== defaultPrompt;
+  const styleOnlyPayload: RecreateSinglePayload = {
+    template: {
+      ...template,
+      ...(promptWasEdited
+        ? { promptZh: promptText, promptEn: promptText }
+        : isZh
+          ? { promptZh: promptText }
+          : { promptEn: promptText }),
+    },
+    brand: '',
+    sellingPoint: '',
+    priceTag: '',
     aspect,
-    specId: activeSpec.id,
-    specSummary: activeSpecSummary,
-    sizePack,
-    customProductPreview: uploadedPreview,
-    uploadedReference,
+    customProductPreview: productPhoto?.uploaded
+      ? assetMediaUrl(productPhoto.uploaded.reference.assetId, productPhoto.uploaded.reference.versionId)
+      : null,
+    uploadedReference: productPhoto?.uploaded ?? null,
   };
+  const productUploadPendingOrFailed = Boolean(
+    productPhoto && (productPhoto.uploading || !productPhoto.uploaded),
+  );
+  const isSingleVideoPrimary = isVideoTemplate && template.createModality === 'video';
+  const durationBadgeLabel = isSingleVideoPrimary ? null : t('~1 min');
 
-  const hasLiveOverlay = Boolean(brand.trim() || sellingPoint.trim() || priceTag.trim());
-  const iconSubjectSrc = uploadedPreview || template.poster;
-  const packSpecs: readonly OutputSizeSpec[] = isGameTemplate
-    ? GAME_SIZE_SPECS
-    : [COMMERCE_SIZE_SPECS[3], COMMERCE_SIZE_SPECS[0], COMMERCE_SIZE_SPECS[1]];
+  const modal = (
+    <div
+      ref={dialogRef}
+      tabIndex={-1}
+      className="om-hub-lightbox-backdrop om-ads-lightbox-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('Style reference: {title}', { title: kitStyleTitle })}
+      onClick={event => {
+        if (event.target === event.currentTarget) dismissWith('backdrop');
+      }}
+    >
+      <div className="om-hub-lightbox-shell">
+        {canCycle && (
+          <Button
+            type="button"
+            variant="plain"
+            className="om-hub-lightbox-nav"
+            aria-label={t('Previous showcase')}
+            onClick={() => stepShowcase(-1)}
+          >
+            <RemixIcon name="arrow-left-s-line" size={22} />
+          </Button>
+        )}
 
-  const isCutoutSquare = activeSpec.id === 'shop-icon' || activeSpec.id === 'product-square';
-  const isBannerSplit = activeSpec.id === 'event-banner' || activeSpec.id === 'web-banner';
+        <div className="om-hub-lightbox om-ads-lightbox">
+          {template.poster && (
+            <img
+              className="om-hub-lightbox-aura"
+              src={template.poster}
+              alt=""
+              aria-hidden="true"
+            />
+          )}
 
-  return (
-    <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
-      <Dialog.Portal>
-        <Dialog.Backdrop forceRender className="om-ads-recreate-backdrop" />
-        <Dialog.Popup
-          className="om-ads-recreate-dialog"
-          aria-label={isZh ? `做同款：${template.titleZh}` : `Recreate: ${template.titleEn}`}
-        >
-          {/* Left: Clean Adaptive Artwork Preview Stage */}
-          <div className="om-ads-recreate-stage">
-            <div className="om-ads-recreate-stage-canvas" data-pack={sizePack !== 'single' ? sizePack : undefined}>
-              {sizePack !== 'single' ? (
-                <div className="om-ads-recreate-pack-board" data-count={packSpecs.length}>
-                  {packSpecs.map(spec => {
-                    const miniSquare = spec.id === 'shop-icon' || spec.id === 'product-square';
-                    return (
-                      <Button
-                        key={spec.id}
-                        variant="plain"
-                        type="button"
-                        className="om-ads-recreate-pack-tile"
-                        data-spec={spec.id}
-                        onClick={() => {
-                          setSizePack('single');
-                          setSelectedSpecId(spec.id);
-                        }}
-                      >
-                        <span
-                          className="om-ads-recreate-pack-thumb"
-                          data-spec={spec.id}
-                          style={{ aspectRatio: spec.cssAspect }}
-                        >
-                          {miniSquare ? (
-                            <span className="om-ads-recreate-pack-solid">
-                              <img src={iconSubjectSrc} alt="" className="om-ads-recreate-pack-icon-img" />
-                            </span>
-                          ) : (
-                            <>
-                              <img src={template.poster} alt="" className="om-ads-recreate-pack-ambient" aria-hidden="true" />
-                              <img src={template.poster} alt="" className="om-ads-recreate-pack-art" />
-                            </>
-                          )}
-                        </span>
-                        <span className="om-ads-recreate-pack-meta">
-                          <strong>{isZh ? spec.zhTitle : spec.enTitle}</strong>
-                          <span lang="en">{spec.ratio}</span>
-                        </span>
-                      </Button>
-                    );
-                  })}
-                </div>
+          <div className="om-hub-lightbox-stage">
+            <div
+              className="om-hub-lightbox-media"
+              data-portrait={ratioInfo.portrait || undefined}
+              style={{ aspectRatio: ratioInfo.css }}
+            >
+              {template.previewVideo ? (
+                <video
+                  key={template.id}
+                  className="om-hub-lightbox-video"
+                  src={template.previewVideo}
+                  poster={template.poster}
+                  controls
+                  autoPlay
+                  loop
+                  playsInline
+                  aria-label={localizedTitle}
+                />
               ) : (
-                <div
-                  className="om-ads-recreate-frame"
-                  data-ratio={activeSpec.ratio}
-                  data-spec={activeSpec.id}
-                  style={{ aspectRatio: activeSpec.cssAspect }}
-                >
-                  {isCutoutSquare ? (
-                    <div className="om-ads-recreate-solid-stage">
-                      <div className="om-ads-recreate-icon-cutout">
-                        <img
-                          src={iconSubjectSrc}
-                          alt={isZh ? template.titleZh : template.titleEn}
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      {!isBannerSplit && (
-                        <img
-                          src={template.poster}
-                          alt=""
-                          aria-hidden="true"
-                          className="om-ads-recreate-ambient-bg"
-                        />
-                      )}
-                      <img
-                        src={template.poster}
-                        alt={isZh ? template.titleZh : template.titleEn}
-                        className="om-ads-recreate-hero-art"
-                        data-spec={activeSpec.id}
-                      />
-                      <div className="om-ads-recreate-scrim" data-spec={activeSpec.id} aria-hidden="true" />
-                    </>
-                  )}
-
-                  {uploadedPreview && !isCutoutSquare && (
-                    <div className="om-ads-recreate-sku-badge">
-                      <img src={uploadedPreview} alt="" />
-                      <span>{isGameTemplate ? (isZh ? '已换游戏图' : 'Your game') : (isZh ? '已替换商品' : 'Your product')}</span>
-                    </div>
-                  )}
-
-                  {/* Light Live Copy Preview: only appears when the user types custom copy */}
-                  {hasLiveOverlay && !isCutoutSquare && (
-                    <div className="om-ads-recreate-live-preview" data-spec={activeSpec.id}>
-                      {priceTag.trim() && <span className="om-ads-recreate-price">{priceTag.trim()}</span>}
-                      {brand.trim() && <strong>{brand.trim()}</strong>}
-                      {sellingPoint.trim() && <small>{sellingPoint.trim()}</small>}
-                    </div>
-                  )}
-                </div>
+                <img src={template.poster} alt={localizedTitle} />
               )}
             </div>
-            <div className="om-ads-recreate-stage-foot">
-              <span className="om-ads-recreate-stage-title">{isZh ? template.titleZh : template.titleEn}</span>
-              <span className="om-ads-tpl-format" data-wide={activeSpec.ratio === '16:9' || undefined}>
-                {sizePack === 'multi-store'
-                  ? isZh
-                    ? '全套 5 规格'
-                    : 'All 5 specs'
-                  : sizePack === 'multi-channel'
-                    ? isZh
-                      ? '全渠道 3 尺寸'
-                      : 'All 3 sizes'
-                    : `${isZh ? activeSpec.zhTitle : activeSpec.enTitle} · ${activeSpec.ratio}`}
-              </span>
-            </div>
-            <p className="om-ads-recreate-note">
-              {sizePack !== 'single'
-                ? isGameTemplate
-                  ? isZh
-                    ? '按选定模板世界观自适应重排构图，一次输出 5 套规格与对应 UI 留白区；点击上方缩略图可单独预览'
-                    : 'Adapts framing & UI safe zones across all 5 placements. Click any tile above to inspect.'
-                  : isZh
-                    ? '按选定模板光影自适应重排构图，一次输出横版、信息流与竖屏 3 规格；点击上方缩略图可单独预览'
-                    : 'Adapts composition across web, feed & vertical reel placements. Click any tile to inspect.'
-                : isZh
-                  ? activeSpec.zhDesc
-                  : activeSpec.enDesc}
-            </p>
           </div>
 
-          {/* Right: Streamlined Pure-Outline Creation Panel */}
-          <div className="om-ads-recreate-panel">
-            <header className="om-ads-recreate-head">
-              <div>
-                <h2 className="om-ads-recreate-title">{isZh ? '一键做同款' : 'Recreate this template'}</h2>
-                <p className="om-ads-recreate-sub">
-                  {isGameTemplate
-                    ? isZh
-                      ? '换上你的游戏画面与卖点，自动沿用构图并延展全部商店比例'
-                      : 'Swap in your game visuals & copy — sized cleanly across store placements'
-                    : isZh
-                      ? '换上你的商品图和卖点，自动沿用原模板光影与构图'
-                      : 'Swap in your product and copy while keeping the layout'}
-                </p>
-              </div>
-              <IconButton
-                aria-label={isZh ? '关闭' : 'Close'}
-                icon={<RemixIcon name="close-line" size={18} />}
-                onClick={onClose}
-              />
-            </header>
-
-            {/* Upload Product / Game Photo + Inline Sample Fill */}
-            <div className="om-ads-recreate-group">
-              <div className="om-ads-recreate-label-row">
-                <span>
-                  {isGameTemplate
-                    ? isZh
-                      ? '游戏画面 / 角色图（可选）'
-                      : 'Game capture / art (optional)'
-                    : isZh
-                      ? '商品图（可选）'
-                      : 'Product photo (optional)'}
-                </span>
-                <div className="om-ads-recreate-samples">
-                  {isGameTemplate ? (
-                    <>
-                      <Button variant="plain" type="button" className="om-ads-recreate-sample-link" onClick={() => applySample('monolith')}>
-                        {isZh ? '试填：Pale Meridian' : 'Try Pale Meridian'}
-                      </Button>
-                      <span aria-hidden="true">·</span>
-                      <Button variant="plain" type="button" className="om-ads-recreate-sample-link" onClick={() => applySample('kitefall')}>
-                        {isZh ? 'Kitefall' : 'Try Kitefall'}
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      <Button variant="plain" type="button" className="om-ads-recreate-sample-link" onClick={() => applySample('serum')}>
-                        {isZh ? '试填：琥珀精华' : 'Try Serum'}
-                      </Button>
-                      <span aria-hidden="true">·</span>
-                      <Button variant="plain" type="button" className="om-ads-recreate-sample-link" onClick={() => applySample('tote')}>
-                        {isZh ? '皮质托特包' : 'Try Tote'}
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </div>
-              <Button
-                variant="plain"
-                type="button"
-                className="om-ads-recreate-upload"
-                data-filled={Boolean(uploadedPreview) || undefined}
-                onClick={() => fileRef.current?.click()}
-              >
-                {uploadedPreview ? (
-                  <>
-                    <img src={uploadedPreview} alt="" className="om-ads-recreate-upload-thumb" />
-                    <span className="om-ads-recreate-upload-copy">
-                      <strong>{uploadedName || (isZh ? '已上传参考图' : 'Image uploaded')}</strong>
-                      <small>{uploading ? (isZh ? '正在上传至素材库…' : 'Uploading to library…') : (isZh ? '点击更换' : 'Replace image')}</small>
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span className="om-ads-recreate-upload-ico">
-                      <RemixIcon name="upload-2-line" size={16} />
-                    </span>
-                    <span className="om-ads-recreate-upload-copy">
-                      <strong>{isGameTemplate ? (isZh ? '上传游戏截图 / 角色' : 'Upload game screenshot') : isZh ? '上传商品图' : 'Upload product image'}</strong>
-                      <small>{isGameTemplate ? (isZh ? '也可直连游戏工作室作品，无需手动传图' : 'Or sync your OpenGame directly in studio') : isZh ? '支持透明底或实拍图' : 'PNG cutout or studio photo'}</small>
-                    </span>
-                  </>
+          <aside className="om-hub-lightbox-panel">
+            <div className="om-hub-lightbox-top">
+              <span className="om-hub-lightbox-index">{indexLabel}</span>
+              <div className="om-hub-lightbox-top-actions">
+                {canCycle && (
+                  <div className="om-hub-lightbox-top-nav">
+                    <Button
+                      type="button"
+                      variant="plain"
+                      className="om-hub-lightbox-close"
+                      aria-label={t('Previous showcase')}
+                      onClick={() => stepShowcase(-1)}
+                    >
+                      <RemixIcon name="arrow-left-s-line" size={18} />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="plain"
+                      className="om-hub-lightbox-close"
+                      aria-label={t('Next showcase')}
+                      onClick={() => stepShowcase(1)}
+                    >
+                      <RemixIcon name="arrow-right-s-line" size={18} />
+                    </Button>
+                  </div>
                 )}
-              </Button>
-              <input ref={fileRef} type="file" accept="image/*" hidden onChange={event => void handleFileChange(event)} />
-              {uploadError && <p className="om-ads-recreate-note" role="alert">{uploadError}</p>}
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="om-hub-lightbox-close"
+                  aria-label={t('Close')}
+                  onClick={() => dismissWith('close_button')}
+                >
+                  <RemixIcon name="close-line" size={18} />
+                </Button>
+              </div>
             </div>
 
-            {/* Minimal Pure-Outline Inputs */}
-            <div className="om-ads-recreate-group">
-              <div className="om-ads-recreate-label-row">
-                <span>{isGameTemplate ? (isZh ? '游戏信息' : 'Game details') : isZh ? '商品信息' : 'Product details'}</span>
+            <div className="om-hub-lightbox-heading">
+              <h2 className="om-hub-lightbox-title">{kitStyleTitle}</h2>
+              <div className="om-hub-lightbox-chips">
+                <span>{sourceChip}</span>
+                <span>{displayRatio}</span>
+                {durationBadgeLabel ? (
+                  <span className="om-ads-lightbox-chip--fast">{durationBadgeLabel}</span>
+                ) : null}
               </div>
-              <div className="om-ads-recreate-inputs">
-                <div className="om-ads-recreate-two-col">
-                  <input
-                    type="text"
-                    className="om-ads-recreate-input"
-                    value={brand}
-                    placeholder={
-                      isGameTemplate
-                        ? isZh
-                          ? `游戏名（如 ${template.brand}）`
-                          : `Game title (${template.brand})`
-                        : isZh
-                          ? `品牌 / 商品名（如 ${template.brand}）`
-                          : `Brand / product (${template.brand})`
-                    }
-                    onChange={e => setBrand(e.target.value)}
+            </div>
+
+            <div
+              className="om-ads-lightbox-upload"
+              data-filled={productPhoto ? 'true' : undefined}
+              data-error={productPhoto && !productPhoto.uploading && !productPhoto.uploaded ? 'true' : undefined}
+            >
+              {productPhoto ? (
+                <div className="om-ads-lightbox-upload-filled">
+                  <img
+                    src={productPhoto.previewUrl}
+                    alt={productPhoto.name}
+                    className="om-ads-lightbox-upload-thumb"
+                    draggable={false}
                   />
-                  <input
-                    type="text"
-                    className="om-ads-recreate-input"
-                    value={priceTag}
-                    placeholder={isGameTemplate ? (isZh ? '行动角标（如 免费试玩）' : 'CTA badge (optional)') : isZh ? '价格标签（选填）' : 'Offer badge (optional)'}
-                    onChange={e => setPriceTag(e.target.value)}
-                  />
+                  <div className="om-ads-lightbox-upload-copy">
+                    <strong>{productPhoto.name}</strong>
+                    {productPhoto.uploading ? (
+                      <small>{t('Uploading…')}</small>
+                    ) : productPhoto.uploaded ? (
+                      <small>{t('Your product will replace the template subject')}</small>
+                    ) : (
+                      <small className="om-ads-lightbox-upload-error" role="alert">
+                        {productPhoto.error || t('Could not upload {name}', { name: productPhoto.name })}
+                      </small>
+                    )}
+                  </div>
+                  {!productPhoto.uploading && !productPhoto.uploaded && productPhoto.file && (
+                    <Button
+                      type="button"
+                      variant="plain"
+                      className="om-ads-lightbox-upload-retry"
+                      onClick={() => void uploadProductFile(productPhoto.file!, productPhoto.previewUrl)}
+                    >
+                      {t('Retry')}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="om-ads-lightbox-upload-remove"
+                    aria-label={t('Remove product photo')}
+                    onClick={() => {
+                      reportAdsRecreateV2Click(template.id, 'dismiss', 'product_photo', { modality: templateTrackingModality });
+                      setProductPhoto(null);
+                    }}
+                  >
+                    <RemixIcon name="close-line" size={14} aria-hidden="true" />
+                  </Button>
                 </div>
-                <input
-                  type="text"
-                  className="om-ads-recreate-input"
-                  value={sellingPoint}
-                  placeholder={
-                    isGameTemplate
-                      ? isZh
-                        ? '主角、场景与氛围（选填，不填自动沿用模板风格）'
-                        : 'Hero, setting, and mood (optional)'
-                      : isZh
-                        ? '核心卖点（选填，不填自动沿用模板风格）'
-                        : 'Key selling point (optional)'
+              ) : (
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="om-ads-lightbox-upload-trigger"
+                  onClick={() => {
+                    reportAdsRecreateV2Click(template.id, 'upload_asset', undefined, { modality: templateTrackingModality });
+                    productInputRef.current?.click();
+                  }}
+                >
+                  <span className="om-ads-lightbox-upload-icon" aria-hidden="true">
+                    <RemixIcon name="image-line" size={16} />
+                  </span>
+                  <span className="om-ads-lightbox-upload-copy">
+                    <strong>{t('Upload your product photo (optional)')}</strong>
+                    <small>{t('Leave empty to preview this look right away')}</small>
+                  </span>
+                </Button>
+              )}
+              <input
+                ref={productInputRef}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={event => void handleProductFileChange(event)}
+              />
+            </div>
+
+            <div className="om-hub-lightbox-prompt-box" data-collapsed={!promptExpanded ? 'true' : undefined}>
+              <div className="om-hub-lightbox-prompt-head">
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="om-ads-lightbox-prompt-toggle"
+                  aria-expanded={promptExpanded}
+                  onClick={() => {
+                    const next = !promptExpanded;
+                    reportAdsRecreateV2Click(template.id, 'toggle_instruction', next ? 'on' : 'off', { modality: templateTrackingModality });
+                    setPromptExpanded(next);
+                  }}
+                >
+                  <span>{t('Prompt')}</span>
+                  <RemixIcon
+                    name={promptExpanded ? 'arrow-up-s-line' : 'arrow-down-s-line'}
+                    size={13}
+                    aria-hidden="true"
+                  />
+                </Button>
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="om-hub-lightbox-copy"
+                  onClick={handleCopyPrompt}
+                >
+                  <RemixIcon name={copied ? 'check-line' : 'file-copy-line'} size={13} />
+                  <span>{copied ? t('Copied') : t('Copy')}</span>
+                </Button>
+              </div>
+              <div
+                className="om-hub-lightbox-prompt-field"
+                hidden={!promptExpanded}
+                onMouseDown={event => {
+                  if (event.target === event.currentTarget) {
+                    event.preventDefault();
+                    event.currentTarget.querySelector('textarea')?.focus();
                   }
-                  onChange={e => setSellingPoint(e.target.value)}
+                }}
+              >
+                <textarea
+                  className="om-hub-lightbox-prompt"
+                  value={promptText}
+                  onChange={event => setPromptText(event.target.value)}
+                  rows={5}
+                  aria-label={t('Prompt')}
                 />
               </div>
             </div>
 
-            {/* Annotated Output Size Specs + Multi-Size Pack */}
-            <div className="om-ads-recreate-group">
-              <div className="om-ads-recreate-label-row">
-                <span>{isZh ? '输出尺寸' : 'Output size'}</span>
-                <span className="om-ads-recreate-pack-hint">
-                  {sizePack === 'multi-store'
-                    ? '3:4 · 9:16 · 1:1 · 16:9'
-                    : sizePack === 'multi-channel'
-                      ? '16:9 · 3:4 · 9:16'
-                      : `${isZh ? activeSpec.zhTitle : activeSpec.enTitle} · ${activeSpec.ratio}`}
-                </span>
-              </div>
-              <div className="om-ads-recreate-pack-row" role="group" aria-label={isZh ? '多尺寸套餐' : 'Multi-size pack'}>
+            <div className="om-hub-lightbox-actions om-ads-lightbox-actions">
+              {onCreateSingle ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    disabled={productUploadPendingOrFailed}
+                    className="om-hub-lightbox-cta om-ads-recreate-primary"
+                    onClick={() => {
+                      reportAdsClick('ads_recreate', 'start_use', {
+                        templateId: template.id,
+                        sceneId: targetScenarioId,
+                        templateAction: 'open_edit',
+                        modality: isSingleVideoPrimary ? 'video' : 'image',
+                        workTypeHint: templateTrackingModality,
+                        promptEdited: promptWasEdited,
+                      });
+                      onCreateSingle({
+                        ...styleOnlyPayload,
+                        brand: productPhoto?.uploaded?.name
+                          ? productPhoto.uploaded.name.replace(/\.[^.]+$/, '')
+                          : template.brand,
+                      });
+                    }}
+                  >
+                    <span>
+                      {isSingleVideoPrimary
+                        ? t('Generate this short video')
+                        : t('Generate this look (~1 min)')}
+                    </span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    disabled={productUploadPendingOrFailed}
+                    className="om-ads-lightbox-secondary"
+                    onClick={() => {
+                      reportAdsClick('ads_recreate', 'open_studio', {
+                        templateId: template.id,
+                        sceneId: targetScenarioId,
+                        templateAction: 'recreate_submit',
+                        workTypeHint: templateTrackingModality,
+                        promptEdited: promptWasEdited,
+                      });
+                      if (draft) draft.current = null;
+                      onUpgradeToKit(targetScenarioId, styleOnlyPayload);
+                    }}
+                  >
+                    {t('Build full 6-piece kit in this style')}
+                  </Button>
+                </>
+              ) : (
                 <Button
-                  variant="plain"
                   type="button"
-                  className="om-ads-recreate-pack-btn"
-                  aria-pressed={sizePack !== 'single'}
-                  onClick={() => {
-                    const targetPack = isGameTemplate ? 'multi-store' : 'multi-channel';
-                    setSizePack(prev => (prev === 'single' ? targetPack : 'single'));
-                  }}
-                >
-                  <RemixIcon name="stack-line" size={13} />
-                  <span>
-                    {isGameTemplate
-                      ? isZh
-                        ? '一图出全套 5 规格'
-                        : 'All 5 Game Specs'
-                      : isZh
-                        ? '一图出全渠道 3 尺寸'
-                        : 'All 3 Channel Sizes'}
-                  </span>
-                </Button>
-              </div>
-              <div
-                className="om-ads-size-spec-list"
-                role="radiogroup"
-                aria-label={isZh ? '选择输出尺寸与留白规格' : 'Select output size and safe zone'}
-              >
-                {availableSpecs.map(spec => {
-                  const isSelected = sizePack === 'single' && activeSpec.id === spec.id;
-                  return (
-                    <Button
-                      key={spec.id}
-                      variant="plain"
-                      type="button"
-                      role="radio"
-                      aria-checked={isSelected}
-                      className="om-ads-size-spec-row"
-                      onClick={() => {
-                        setSizePack('single');
-                        setSelectedSpecId(spec.id);
-                      }}
-                    >
-                      <span className="om-ads-size-spec-glyph" aria-hidden="true">
-                        <i data-ratio={spec.ratio} />
-                      </span>
-                      <span className="om-ads-size-spec-copy">
-                        <span className="om-ads-size-spec-head">
-                          <strong>{isZh ? spec.zhTitle : spec.enTitle}</strong>
-                          <span className="om-ads-size-spec-ratio" lang="en">· {spec.ratio}</span>
-                        </span>
-                        <small>{isZh ? spec.zhDesc : spec.enDesc}</small>
-                      </span>
-                    </Button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Clean Dual Actions */}
-            <div className="om-ads-recreate-actions">
-              <Button
-                type="button"
-                size="lg"
-                variant="primary"
-                className="om-ads-recreate-primary"
-                disabled={uploading}
-                onClick={() => {
-                  reportAdsClick('ads_recreate', 'start_use', {
-                    templateId: template.id,
-                    templateAction: 'recreate_submit',
-                    modality: template.createModality === 'video' ? 'video' : 'image',
-                    promptEdited: Boolean(brand.trim() || sellingPoint.trim() || priceTag.trim() || uploadedReference),
-                  });
-                  onCreateSingle(payload);
-                }}
-              >
-                <span>
-                  {uploading
-                    ? isZh
-                      ? '正在上传参考图…'
-                      : 'Uploading…'
-                    : sizePack === 'multi-store'
-                      ? isZh
-                        ? '生成全套 5 规格'
-                        : 'Generate 5 game specs'
-                      : sizePack === 'multi-channel'
-                        ? isZh
-                          ? '生成全渠道 3 尺寸'
-                          : 'Generate 3 channel sizes'
-                        : isZh
-                          ? `生成${activeSpec.zhTitle} · ${activeSpec.ratio}`
-                          : `Generate ${activeSpec.enTitle} · ${activeSpec.ratio}`}
-                </span>
-              </Button>
-
-              {onUpgradeToKit && (
-                <Button
                   variant="plain"
-                  type="button"
-                  className="om-ads-recreate-upsell"
-                  disabled={uploading}
+                  disabled={productUploadPendingOrFailed}
+                  className="om-hub-lightbox-cta om-ads-recreate-primary"
                   onClick={() => {
                     reportAdsClick('ads_recreate', 'open_studio', {
                       templateId: template.id,
                       sceneId: targetScenarioId,
+                      templateAction: 'recreate_submit',
+                      modality: isVideoTemplate ? 'video' : 'image',
+                      workTypeHint: templateTrackingModality,
+                      promptEdited: promptWasEdited,
                     });
-                    onUpgradeToKit(targetScenarioId, payload);
+                    if (draft) draft.current = null;
+                    onUpgradeToKit(targetScenarioId, styleOnlyPayload);
                   }}
                 >
-                  <span className="om-ads-recreate-upsell-copy">
-                    <strong>
-                      {isGameTemplate
-                        ? isZh
-                          ? '扩展为游戏宣发全套'
-                          : 'Expand into full game launch kit'
-                        : isZh
-                          ? '扩展为整套卖货物料'
-                          : 'Expand into full campaign kit'}
-                    </strong>
-                    <small>
-                      {isGameTemplate
-                        ? isZh
-                          ? '商店封面 · 实机截图 · 预告片 · 社媒'
-                          : 'Covers · Store Shots · Trailer · Social'
-                        : isZh
-                          ? '主图 · 详情页 · 短片 · 社媒'
-                          : 'Hero · Detail · Video · Social'}
-                    </small>
-                  </span>
-                  <RemixIcon name="arrow-right-line" size={16} />
+                  <span>{t('Remix this look')}</span>
                 </Button>
               )}
             </div>
-          </div>
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+          </aside>
+        </div>
+
+        {canCycle && (
+          <Button
+            type="button"
+            variant="plain"
+            className="om-hub-lightbox-nav"
+            aria-label={t('Next showcase')}
+            onClick={() => stepShowcase(1)}
+          >
+            <RemixIcon name="arrow-right-s-line" size={22} />
+          </Button>
+        )}
+      </div>
+    </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
 }

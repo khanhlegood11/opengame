@@ -1,6 +1,6 @@
 import { iconSprite } from "../packages/design-system/index.js";
 import { mountFeedbackLayer } from './feedback-layer';
-import { integrationHost, isIntegrationInfo, hostNames, hostDescriptions, setupPrompt, manualConnection, agentGuide, apiDiscoveryCommand } from '../shared/integration';
+import { integrationHost, isIntegrationInfo, hostNames, hostDescriptions, setupPrompt, manualConnection, agentGuide, apiDiscoveryCommand, supportsChatgptCloud } from '../shared/integration';
 import type { IntegrationInfo } from '../shared/integration';
 import { mountTemplates } from './template-gallery';
 import type { TemplateGalleryEvent } from './template-gallery';
@@ -18,7 +18,7 @@ export function mountConnection(root: HTMLElement, options: { close: () => void;
   const copiedButtons = new Map<HTMLButtonElement, Node[]>();
   let galleryController: ReturnType<typeof mountTemplates> | undefined;
   const lifetime = new AbortController();
-  const blocked = () => host === 'chatgpt';
+  const blocked = () => host === 'chatgpt' && !supportsChatgptCloud(info);
 
   function glyph(name: string) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -160,10 +160,21 @@ export function mountConnection(root: HTMLElement, options: { close: () => void;
   }
   element('check-connection').onclick = () => void checkConnection();
 
+  const openDesignLocalePrefix: Partial<Record<Locale, string>> = {
+    'zh-CN': '/zh', ja: '/ja', ko: '/ko', de: '/de', fr: '/fr', ru: '/ru', es: '/es', 'pt-BR': '/pt-br', it: '/it', tr: '/tr',
+  };
+  function updateSiteLinks(locale: Locale) {
+    const prefix = openDesignLocalePrefix[locale] ?? '';
+    root.querySelectorAll<HTMLAnchorElement>('[data-site-path]').forEach(link => {
+      link.href = `https://open-design.ai${prefix}${link.dataset.sitePath!}`;
+    });
+  }
+  updateSiteLinks(options.locale);
+
   galleryController = mountTemplates(root, { language, info: () => info, host: () => host, copy, useTemplate: options.useTemplate, onEvent: options.onTemplateEvent });
   renderHost();
   return {
-    setLanguage(locale: Locale, translate: Translate) { resetCopied(); language.setLanguage(locale, translate); galleryController?.setLanguage(); renderHost(); },
+    setLanguage(locale: Locale, translate: Translate) { resetCopied(); language.setLanguage(locale, translate); updateSiteLinks(locale); galleryController?.setLanguage(); renderHost(); },
     showTemplates() { galleryController!.showAll(); scrollTo('templates'); },
     resume() { void checkConnection(); galleryController!.resume(); },
     suspend() { galleryController!.suspend(); resetCopied(); root.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach(dialog => dialog.close()); },

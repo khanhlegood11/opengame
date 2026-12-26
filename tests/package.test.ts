@@ -1,3 +1,4 @@
+import { verifyStudioClips } from './studio-package-media.ts';
 import { onboardingSourceFiles } from '../shared/onboarding-templates.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,7 +53,7 @@ test('every distribution preserves public workflow dependencies and licenses whi
     assert(![...files].some(file => (file.startsWith('library/templates/catalog/') && !onboardingSourceFiles.includes(file)) || /scripts\/(?:template-library|check-template-library)\.ts$/.test(file)), 'The source catalog and contribution tools must not inflate application packages');
     for (const file of ['docs/assets.md', 'docs/generation-options.md', 'gateway/asset-library.ts', 'gateway/account-media.ts', 'gateway/asset-chat.ts', 'gateway/asset-read.ts', 'shared/asset-tools.ts', 'shared/generation-options.ts']) assert(files.has(file), 'Missing asset runtime or guide: ' + file);
     for (const file of ['scripts/prepare-font.ts', 'scripts/font-specimen.ts', 'shared/font-catalog.ts', 'shared/import-font.ts', 'skills/openmotion-video/fonts/catalog.json']) assert(files.has(file), 'Missing font dependency: ' + file);
-    for (const file of ['game-projects.ts', 'shared/game-contract.ts', 'shared/game-tools.ts', 'shared/community-games.ts', 'shared/game-tags.ts', 'shared/game-community-feed.ts', 'shared/game-community-feed.json', 'shared/community-more-games.json', 'shared/community-game-briefs.json', 'templates/game-downloads.json', 'skills/openmotion-game/SKILL.md', 'skills/openmotion-game/LICENSE-HIGGSFIELD']) assert(files.has(file), 'Missing Game Studio dependency: ' + file);
+    for (const file of ['game-projects.ts', 'gateway/publish-asset-refs.ts', 'shared/change-preservation.ts', 'shared/game-contract.ts', 'shared/game-tools.ts', 'shared/visual-verification.ts', 'shared/community-games.ts', 'shared/game-tags.ts', 'shared/game-community-feed.ts', 'shared/game-community-feed.json', 'shared/community-more-games.json', 'shared/community-game-briefs.json', 'templates/game-downloads.json', 'skills/openmotion-game/SKILL.md', 'skills/openmotion-game/LICENSE-HIGGSFIELD']) assert(files.has(file), 'Missing Game Studio dependency: ' + file);
     for (const file of ['scripts/game-glb-inspect.mjs', 'templates/game-kits/coop-3d/index.html', 'templates/game-kits/coop-3d/client.js', 'templates/game-kits/coop-3d/logic.js', 'templates/game-kits/coop-3d/style.css', 'templates/game-kits/vendor/three.module.min.js', 'templates/game-kits/vendor/GLTFLoader.js', 'templates/game-kits/vendor/SkeletonUtils.js', 'templates/game-kits/vendor/BufferGeometryUtils.js', 'templates/game-kits/vendor/HumanoidRigController.js', 'templates/game-kits/vendor/VfxKit.js', 'templates/game-kits/vendor/CollisionProbe.js', 'templates/game-kits/vendor/GameFeel.js', 'templates/game-kits/vendor/VisualKit.js', 'templates/game-kits/vendor/LICENSE-GameFactory-3A.txt', 'templates/game-kits/vendor/NOTICE-GameFactory-3A.md', 'templates/game-kits/characters/Mage.glb', 'templates/game-kits/characters/Knight.glb', 'templates/game-kits/characters/LICENSE-KayKit.txt']) assert(files.has(file), 'Missing offline game kit dependency: ' + file);
     const gameTemplates = await readdir(new URL('../templates/games/', import.meta.url), { recursive: true, withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     for (const entry of gameTemplates) if (entry.isFile() && !entry.name.startsWith('.')) {
@@ -77,7 +78,11 @@ test('every distribution preserves public workflow dependencies and licenses whi
     assert([...files].some(file => /^studio\/build\/editor-assets\/soundtrack-[\w-]+\.m4a$/.test(file)), 'The bundled Music scene soundtrack must ship');
     assert([...files].some(file => /^studio\/build\/editor-assets\/sfx-whoosh-[\w-]+\.m4a$/.test(file)), 'Sound Studio template previews must ship');
     assert(![...files].some(file => /^studio\/build\/editor-assets\/three-js-.*\.webp$/.test(file)), 'Skill posters are hosted and loaded on demand');
-    assert(![...files].some(file => /^studio\/build\/.+\.(?:mp4|gif|webm)$/.test(file)), 'Skill preview animations are loaded on demand');
+    const studioClips = [...files].filter(file => /^studio\/build\/.+\.(?:mp4|gif|webm)$/.test(file));
+    await verifyStudioClips(studioClips);
+    const starter = 'template-library/starter-cash-app/';
+    const manifest = JSON.parse(await readFile(starter + 'registry-item.json', 'utf8'));
+    for (const { path } of manifest.files) assert(files.has(starter + path), 'Missing starter file: ' + path);
     assert(files.has('studio/skill-cover-attribution.md'));
     assert(![...files].some(file => /^(?:\.agents\/skills\/|tests\/|studio\/(?:src|tests)\/)|\.map$|publish-test-package|acceptance\.md$/.test(file)));
     for (const [workflow, definition] of Object.entries(workflowRegistry)) {
@@ -224,6 +229,29 @@ test('standalone MCP SDK accepts stateless requests without node_modules', async
   } finally { await rm(extracted, { recursive: true, force: true }); }
 });
 
+test('the static scene builder ships its model and loader without a server-side runtime', async t => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'cinematic-scene-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const source = fileURLToPath(new URL('../skills/openmotion-game/cinematic-scene-rendering/', import.meta.url));
+  const out = path.join(temp, 'viewer');
+  const build = (...args: string[]) => spawnSync(process.execPath, [path.join(source, 'scripts/web.mjs'), '--demo', '--out', out, ...args], { encoding: 'utf8' });
+  const missing = build('--environment', path.join(temp, 'missing.hdr'));
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /Use a local equirectangular Radiance \.hdr environment/);
+  const first = build();
+  assert.equal(first.status, 0, first.stderr);
+  assert.deepEqual(JSON.parse(await readFile(path.join(out, 'settings.json'), 'utf8')), { environment: false, worldBackground: false });
+  assert.deepEqual(await readFile(path.join(out, 'scene.glb')), await readFile(path.join(source, 'assets/canister.glb')));
+  assert.match(await readFile(path.join(out, 'index.html'), 'utf8'), /vendor\/build\/three\.module\.min\.js/);
+  for (const file of ['build/three.core.min.js', 'examples/jsm/loaders/GLTFLoader.js',
+    'examples/jsm/controls/OrbitControls.js', 'examples/jsm/utils/SkeletonUtils.js', 'LICENSE']) {
+    assert((await readFile(path.join(out, 'vendor', file))).byteLength > 0);
+  }
+  await writeFile(path.join(out, 'settings.json'), 'existing project');
+  assert.notEqual(build().status, 0);
+  assert.equal(await readFile(path.join(out, 'settings.json'), 'utf8'), 'existing project');
+});
+
 test('offline game kit, handbook, binary characters, inspector and licenses survive lightweight packaging', async () => {
   for (const profile of ['phase1', 'legacy', 'opendesign']) {
     const files = new Set(await distributionFiles(profile, file =>
@@ -234,6 +262,17 @@ test('offline game kit, handbook, binary characters, inspector and licenses surv
     assert(files.has('skills/openmotion-game/SKILL.md'));
     assert(files.has('skills/openmotion-game/LICENSE-HIGGSFIELD'));
     assert(files.has('skills/openmotion-game/PROVENANCE.md'));
+    for (const file of ['scripts/stage.py', 'scripts/lookdev_materials.py', 'scripts/web.mjs', 'scripts/web_stage.py', 'scripts/web_bake.py',
+      'web/index.html', 'web/viewer.mjs', 'agents/openai.yaml', 'assets/canister.glb']) {
+      assert(files.has('skills/openmotion-game/cinematic-scene-rendering/' + file), 'Missing cinematic scene rendering file: ' + file);
+    }
+    for (const script of ['forge.py', 'local_3d_generate.py', 'local_3d_patch.py', 'forge_device.py', 'forge_generate.py',
+      'forge_workers/stitch_part.py', 'forge_workers/part_skin.py',
+      'forge_workers/triposr.py', 'forge_workers/hunyuan_shape.py', 'forge_workers/hunyuan_paint.py',
+      'forge_workers/overlay_glb.py', 'forge_workers/project_atlas.py', 'forge_workers/projection_frame.py',
+      'forge_workers/inspection_png.py', 'forge_workers/render_ortho_guides.py', 'forge_workers/preview_8view.py']) {
+      assert(files.has('skills/openmotion-game/scripts/' + script), 'Missing local 3D generator script: ' + script);
+    }
     for (const section of Object.keys(workflowRegistry.game.sections)) {
       const document = await getWorkflow(section, 'game');
       assert(files.has(document.documentId), 'Missing game handbook resource: ' + document.documentId);

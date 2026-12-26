@@ -19,7 +19,7 @@ const entries = Object.entries(workflowRegistry).filter(([name]) => workflows.in
 function stdio(directory: string, messages: Record<string, unknown>[], entry = path.join(root, 'mcp.ts'), extraEnv: NodeJS.ProcessEnv = {}) {
   const child = spawnSync(process.execPath, ['--experimental-strip-types', entry], {
     cwd: directory, input: messages.map(message => JSON.stringify({ jsonrpc: '2.0', ...message })).join('\n') + '\n',
-    encoding: 'utf8', env: { ...process.env, MOTION_DATA_DIR: directory, ...extraEnv }, timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
+    encoding: 'utf8', env: { ...process.env, APP_DATA_DIR: directory, ...extraEnv }, timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
   });
   assert.equal(child.status, 0, child.stderr);
   const responses = child.stdout.trim().split('\n').map(line => JSON.parse(line));
@@ -111,6 +111,8 @@ test('every workflow document and linked reference is reachable over MCP with ca
         const refs = returned.get(workflowRegistry.game.sections.start).references;
         assert.ok(refs.some((reference: { documentId: string }) => reference.documentId === 'skills/openmotion-game/references/game-flow.md'));
         assert.ok(refs.some((reference: { documentId: string }) => reference.documentId === 'skills/openmotion-game/references/game-stylization.md'));
+        assert.ok(refs.some((reference: { documentId: string }) => reference.documentId === 'skills/openmotion-game/references/openpaas-runtime3-port.md'));
+        assert.equal(byRoute.get('game/openpaas')?.documentId, 'skills/openmotion-game/references/openpaas-runtime3-port.md');
         continue;
       }
       if (route === 'video') {

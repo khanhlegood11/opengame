@@ -19,9 +19,36 @@ it('shows a known failure reason in the interface language and keeps other detai
   const details = () => container.querySelector('.om-creation-job-error p')?.textContent;
   await render('OpenDesign rejected this request for the selected model. Choose another model or change the options, then try again.');
   expect(details()).toBe('OpenDesign 拒绝了当前模型的这次请求。请换一个模型或调整参数后重试。');
+  await render('Your OpenDesign balance is too low for this request. Top up in OpenDesign Console, then try again.');
+  expect(details()).toBe('OpenDesign 余额不足，请前往控制台充值后重试。');
+  await render('Upstream media generation timed out; use resume to continue polling');
+  expect(details()).toBe('媒体生成等待超时，请点击「查询原任务」继续获取结果。');
+  await render('Media generation failed');
+  expect(details()).toBe('媒体生成失败，请重试。');
   await render('Provider HTTP 500');
   expect(details()).toBe('Provider HTTP 500');
   await act(async () => root.unmount()); container.remove();
+});
+
+it.each([
+  ['insufficient_balance', 'Your OpenDesign balance is too low for this request. Top up in OpenDesign Console, then try again.', /余额不足/],
+  ['quota_exceeded', 'You have used up your OpenDesign plan quota. Check your usage or upgrade your plan.', /套餐额度已用完/],
+  ['billing_past_due', 'Your OpenDesign payment is overdue. Open billing to resolve it before generating again.', /账单已逾期/],
+  ['rate_limited', 'Too many requests to OpenDesign. Wait for running tasks to finish, then try again.', /过于频繁/],
+  ['upstream_timeout', 'The OpenDesign media request timed out.', /请求超时/],
+] as const)('localizes the image failure copy for %s in Chinese without legacy inline failure gate buttons', async (errorCode, error, localized) => {
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  const failed: GenerationJob = { ...job(error), modality: 'image', errorCode };
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="zh-CN">
+      <AssetGenerationPlaceholder job={failed} onCancel={() => {}} onView={() => {}} />
+    </I18nProvider>));
+    expect(container.querySelector('.om-placeholder-error')?.textContent).toMatch(localized);
+    expect(container.querySelector('[data-monetization-gate]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount()); container.remove();
+  }
 });
 
 it('renders queued_busy with reassuring localized copy in both AssetGenerationCard and AssetGenerationPlaceholder', async () => {
@@ -67,6 +94,17 @@ it('renders queued_busy with reassuring localized copy in both AssetGenerationCa
     </I18nProvider>,
   ));
   expect(container.querySelector('.om-placeholder-status-line')?.textContent).toBe('Service busy · retrying automatically…');
+
+  const concurrencyQueued: GenerationJob = { ...baseJob, queueReason: 'concurrency_limit' };
+  await act(async () => root.render(
+    <I18nProvider key="zh-concurrency" initialLocale="zh-CN">
+      <AssetGenerationCard job={concurrencyQueued} onCancel={() => {}} onView={() => {}} />
+      <AssetGenerationPlaceholder job={concurrencyQueued} onCancel={() => {}} onView={() => {}} />
+    </I18nProvider>,
+  ));
+  expect(container.querySelector('.om-creation-status')?.textContent).toBe('并发排队中，等待空闲槽位…');
+  expect(container.querySelector('.om-placeholder-status-line')?.textContent).toBe('并发排队中，等待空闲槽位…');
+  expect(container.querySelector('.om-placeholder-stage')?.getAttribute('data-phase')).toBe('queued_busy');
 
   await act(async () => root.unmount()); container.remove();
 });

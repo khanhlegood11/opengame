@@ -198,6 +198,9 @@ and the Tracert Collector v1 endpoint (`https://tracert-analytics.com/t/events`,
 OpenMotion, `opengame` in OpenGame).
 Filter queries by `properties.product` (or `IN ('openmotion', 'opengame')` for combined
 reports) and exclude them from unrelated shared reports.
+Player-runtime events from published games (`opengame-sdk`) use a separate Tracert
+site (`GAME_RUNTIME_TRACERT_SPM_A`, `5` in production) and never the creator site `3`;
+the API refuses to start when the two sites are configured to the same value.
 An OpenMotion/OpenGame receiver transformation (`startsWith(product, 'open')`, matching
 `openmotion` and `opengame`) preserves coarse GeoIP and removes raw IP and
 precise location after the existing GeoIP transformation; unrelated OpenDesign events are unchanged.
@@ -211,7 +214,7 @@ data** disables collection for the installation, including MCP and Studio across
 restarts. Re-enabling resumes new reports without replaying discarded events.
 Application version and environment are event properties, not collection gates.
 DEV packages retain their separate installation/data directories and template routing.
-`OPENMOTION_TELEMETRY=0` or `DO_NOT_TRACK=1` forces it off; browser Do Not Track also
+`APP_TELEMETRY=0` or `DO_NOT_TRACK=1` forces it off; browser Do Not Track also
 suppresses browser collection. An added event must respect those controls.
 
 ## Diagnose without logging event contents
@@ -306,9 +309,9 @@ For a POSIX shell, prepare the environment before starting the normal test runne
 or application entry:
 
 ```sh
-export OPENMOTION_TRACKING_ENV=test
-export OPENMOTION_TRACKING_TEST_RUN_ID="$(node -e 'console.log(crypto.randomUUID())')"
-export MOTION_DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/openmotion-tracking.XXXXXX")"
+export APP_TRACKING_ENV=test
+export APP_TRACKING_TEST_RUN_ID="$(node -e 'console.log(crypto.randomUUID())')"
+export APP_DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/openmotion-tracking.XXXXXX")"
 ```
 
 These lines only prepare a test; they do not run the feature or prove delivery.

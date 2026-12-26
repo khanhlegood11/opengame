@@ -8,6 +8,7 @@
 //    `parseExternalPlayableCatalog`, rejecting blacklisted sources (GameMonetize, GamePix,
 //    CrazyGames, Poki) even if a remote feed attempts to include them.
 import { useEffect, useSyncExternalStore } from 'react';
+import { getGameFetch } from '../../gameHostBoundary/api';
 import { preconnect } from 'react-dom';
 import {
   emptyExternalPlayableCatalog,
@@ -18,8 +19,9 @@ import {
   type ExternalPlayableEntry,
   type ExternalPlayableProbe,
 } from '../../../../shared/external-playable-feed';
+import { apiUrl } from '../../../../shared/api-paths';
 import type { GameCard } from '../../../../shared/game-contract';
-import { genreCovers } from './gameCatalog';
+import { genreCovers } from './gameCatalogRuntime';
 
 export {
   emptyExternalPlayableCatalog,
@@ -29,10 +31,10 @@ export {
   type ExternalPlayableProbe,
 };
 
-export const EXTERNAL_PLAYABLE_FEED_ENDPOINT = '/motion-api/games/external-feed';
+export const EXTERNAL_PLAYABLE_FEED_ENDPOINT = apiUrl('games/external-feed');
 
 export function externalCoverProxyUrl(gameId: string): string {
-  return `/motion-api/games/external-cover/${encodeURIComponent(gameId)}`;
+  return apiUrl(`games/external-cover/${encodeURIComponent(gameId)}`);
 }
 
 const COVER_ORIGIN_FAILURE_THRESHOLD = 3;
@@ -194,12 +196,9 @@ function applyCatalog(catalog: ExternalPlayableCatalog) {
   const nextGames: GameCard[] = [];
   for (const item of catalog.games) {
     const card = toExternalPlayableGameCard(item, catalog.generatedAt, genreCovers[item.genre] ?? null);
-    // Keep card.cover on the same-origin proxy URL so non-leaderboard surfaces (posters,
-    // assets, tiles) never break when a third-party cover CDN is blocked; LeaderboardRow
-    // reads externalMeta.coverUrl directly first and falls back to this proxy and local art.
-    card.cover = isAllowedExternalCoverUrl(item.coverUrl, item.provider)
-      ? externalCoverProxyUrl(item.id)
-      : (genreCovers[item.genre] ?? null);
+    if (isAllowedExternalCoverUrl(item.coverUrl, item.provider)) {
+      card.cover = externalCoverProxyUrl(item.id);
+    }
     nextMeta.set(item.id, item);
     nextGameById.set(item.id, card);
     nextGames.push(card);
@@ -246,9 +245,9 @@ export function isExternalEmbedRemixBlocked(gameId: string): boolean {
 
 export async function fetchExternalPlayableCatalog(
   endpointUrl = EXTERNAL_PLAYABLE_FEED_ENDPOINT,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = getGameFetch()!,
 ): Promise<ExternalPlayableCatalog> {
-  const isDefault = endpointUrl === EXTERNAL_PLAYABLE_FEED_ENDPOINT && fetcher === fetch;
+  const isDefault = endpointUrl === EXTERNAL_PLAYABLE_FEED_ENDPOINT && fetcher === getGameFetch();
   if (isDefault && hasLoadedDefaultEndpoint) return activeCatalog;
   if (isDefault && inflightDefaultFetch) return inflightDefaultFetch;
 

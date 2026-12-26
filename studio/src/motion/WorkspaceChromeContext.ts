@@ -6,6 +6,20 @@ import type { GalleryTemplate } from '../../../shared/catalog';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
 import type { ProviderSetupEntry } from '../../../shared/workspace-url';
 import type { McpEntry } from './pageTracking';
+import type { EntitlementHookId } from '../../../shared/entitlement-hooks';
+
+export type GuestSignInIntent = {
+  action: 'use_template' | 'create_project' | 'create_brief' | 'create_game' | 'open_editor';
+  templateId?: string;
+  instruction?: string;
+  idempotencyKey?: string;
+  /** The button that started sign-in. Without one, templates report `template_use`, creation `studio_generate`. */
+  hookId?: EntitlementHookId;
+  /** Caller-seeded v2 entry_id pairing the direct click with downstream sign-in handoff. */
+  entryId?: string;
+  /** True when the direct trigger button already emitted v2 `element_clicked(sign_in)` with `entryId`. */
+  signInClickTracked?: boolean;
+};
 
 export type WorkspaceSurfaceKey =
   | 'explore'
@@ -25,16 +39,21 @@ export type WorkspaceSurfaceKey =
 export type WorkspaceChrome = {
   workspace: ReturnType<typeof useWorkspace>;
   switchingDisabled: boolean;
+  guestMode?: boolean;
+  startGuestSignIn?: (intent: GuestSignInIntent) => void;
   saveState: string;
-  openLibrary: (trigger?: HTMLElement, template?: GalleryTemplate, collection?: TemplateCollection) => void;
+  openLibrary: (trigger?: HTMLElement, template?: GalleryTemplate, collection?: TemplateCollection, industry?: string) => void;
   /** Opens the MCP connection page; `entry` records which control opened it. */
   openConnections: (entry: McpEntry) => void;
   openModelSettings: () => void;
   openProviderSettings?: (provider?: string, entryFrom?: ProviderSetupEntry) => void;
   openAccountSettings?: () => void;
   openSubscriptionSettings?: () => void;
+  openFreeImageStudio?: (modelId?: string | null) => void;
   openHome: () => void;
   openAssets: () => void;
+  /** Opens one asset (and optionally one version) in Assets. */
+  openAsset?: (assetId: string, assetVersion: string | null) => void;
   openInSuperAgent?: (payload: SuperAgentHandoffPayload) => void;
   /** Opens one existing Super Agent conversation. */
   openSuperAgentChat?: (chatId: string) => void;
@@ -47,6 +66,7 @@ export type WorkspaceChrome = {
   navigationCollapsed: boolean;
   projectNavigation?: ReactNode;
   settingsOpen?: boolean;
+  setSidebarTriggerHost?: (element: HTMLSpanElement | null) => void;
   setSourceUpdateAnchor?: (element: HTMLElement | null) => void;
   registerEditor: (guard: EditorGuard | null) => void;
   beforeViewChange: () => Promise<void>;

@@ -8,6 +8,8 @@
  */
 
 import type { ExternalMcpOrigin } from './external-mcp-origin.ts';
+import type { GameRuntimeKitId } from './game-runtime-kit.ts';
+import type { GameAdsManifest } from '../packages/opengame-sdk/src/modules/ads/types.ts';
 
 export const gameGenres = ['shooter', 'platformer', 'story', 'casual', 'racing', 'horror', 'strategy'] as const;
 export const gameStyles = ['pixel', 'minimal', 'ascii', 'voxel', 'anime', '3d'] as const;
@@ -33,6 +35,94 @@ export const gameGenreLabels: Record<GameGenre, string> = {
 
 /** Lifecycle of a game project. Only `published` games appear in Explore. */
 export type GameStatus = 'draft' | 'building' | 'ready' | 'published' | 'failed';
+/**
+ * Whether the playable source of a game was actually played by the Agent (OPEND-6489).
+ * `verified`: played in the sandbox; `unverified_env`: the sandbox could not run it; `unverified_missing`: no report
+ * for the current source; `exempt`: built by an external client that cannot playtest.
+ */
+export type GameSelfTestOutcome = 'verified' | 'unverified_env' | 'unverified_missing' | 'exempt';
+
+/** What the Agent reports after playing the game in its sandbox. */
+export type GameSelfTestReport = {
+  outcome: Extract<GameSelfTestOutcome, 'verified' | 'unverified_env'>;
+  checks: { name: string; pass: boolean; detail?: string }[];
+  /** Up to 3 screenshots inside the project mount, e.g. `['assets/playtest-shot-1.png']`. */
+  screenshotPaths?: string[];
+  /** Single screenshot inside the project mount, kept for backward compatibility. */
+  screenshotPath?: string;
+  /** Required for `unverified_env`. */
+  reason?: string;
+};
+
+/** The stored self-test result, bound to the playable source it was taken on. */
+export type GameSelfTestVerification = {
+  playableSourceDigest: string;
+  shelfRevision: string;
+  outcome: GameSelfTestOutcome;
+  reason?: string;
+  updatedAt: string;
+};
+
+/** At most this many playtest screenshots are kept per game, as project-relative paths under `assets/`. */
+export const GAMEPLAY_SCREENSHOTS_MAX = 3;
+
+const GAMEPLAY_SCREENSHOT_EXT_RE = /\.(?:png|jpe?g|webp|avif|gif)$/i;
+
+/**
+ * Validates and normalizes a single project-relative screenshot path under `assets/` (browser-safe, no `..`,
+ * hidden segments, URL schemes, or `assets/playtests/` internal scratch files). Returns `null` when invalid.
+ */
+export function parseGameplayScreenshotPath(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!cleaned || cleaned.length > 240 || cleaned.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(cleaned)) return null;
+  if (/[?#\\:\x00-\x1f\x7f<>"|?*]/.test(cleaned) || !GAMEPLAY_SCREENSHOT_EXT_RE.test(cleaned)) return null;
+  const parts = cleaned.split('/');
+  if (parts.length < 2 || parts[0] !== 'assets') return null;
+  if (parts[1].toLowerCase() === 'playtests') return null;
+  if (parts.some(part => !part || part === '.' || part === '..' || part.startsWith('.'))) return null;
+  return parts.join('/');
+}
+
+/**
+ * Normalizes, deduplicates, and caps gameplay screenshot paths to `GAMEPLAY_SCREENSHOTS_MAX` (3).
+ * Accepts an array (`screenshotPaths` / `gameplayScreenshots`) and/or a legacy singular `screenshotPath`.
+ * When `strict` is true, throws an Error if any supplied entry is not a safe `assets/...` image path.
+ */
+export function normalizeGameplayScreenshots(
+  rawPaths?: readonly unknown[] | null,
+  singlePath?: unknown,
+  options: { strict?: boolean } = {},
+): string[] {
+  const candidates: unknown[] = [];
+  if (rawPaths !== undefined && rawPaths !== null) {
+    if (!Array.isArray(rawPaths)) {
+      if (options.strict) throw new Error('gameplayScreenshots must be an array of project-relative assets/ image paths');
+    } else {
+      candidates.push(...rawPaths);
+    }
+  }
+  if (singlePath !== undefined && singlePath !== null && singlePath !== '') {
+    candidates.push(singlePath);
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const candidate of candidates) {
+    const parsed = parseGameplayScreenshotPath(candidate);
+    if (!parsed) {
+      if (options.strict) {
+        throw new Error('Gameplay screenshots must be safe project-relative image paths under assets/ (e.g. assets/playtest-shot-1.png)');
+      }
+      continue;
+    }
+    if (seen.has(parsed)) continue;
+    seen.add(parsed);
+    out.push(parsed);
+    if (out.length >= GAMEPLAY_SCREENSHOTS_MAX) break;
+  }
+  return out;
+}
+
 /** Whether a game workspace contains directly editable source files or a pre-compiled engine bundle (e.g. Cocos Creator). */
 export type GameEditableKind = 'source' | 'compiled-bundle';
 
@@ -46,9 +136,16 @@ export type GameBrief = {
   orientation?: 'landscape' | 'portrait';
   /** Portrait only: build a playable ad (instant play, hand tutorial, short levels, end card with a call to action) instead of a regular game. */
   playableAd?: boolean;
+  /** Optional explicit server-side runtime kits to copy into the new project (e.g. `['three-3d']`, `['one-hand-input', 'safe-audio']`). */
+  runtimeKits?: GameRuntimeKitId[];
+  /** The first-send request ID: creating again with the same ID and brief returns the same game. */
+  requestId?: string;
 };
 
 export type GameCard = {
+  remix?: GameRemixSpec;
+  /** Saved settings of this owned copy. Image paths are relative to its playable entry. */
+  remixState?: GameRemixState;
   id: string;
   title: string;
   /** The workspace owner named the game explicitly. Keep it when the Agent revises the game. */
@@ -77,13 +174,23 @@ export type GameCard = {
   favorite: boolean;
   /** `template` games ship with OpenMotion; `mine` games were made in this workspace; `community` games are external links. */
   source: 'template' | 'mine' | 'community';
-  /** Indicates whether files are directly editable source code or a pre-compiled bundle (e.g. Cocos Creator). */
+  /** The Prism publication that supplied this template card and its files. */
+  templatePublicationId?: string;
   editableKind?: GameEditableKind;
   /** Community games open on the creator's own site and cannot be remixed here. */
   external?: { url: string; author: string; postUrl: string; model: string; embeddable: boolean };
   remixOf: string | null;
-  /** Looks and numbers the player may change without an Agent turn; only built-in templates declare them. */
-  remix?: GameRemixSpec;
+  /** The selected publication of the template copied into this workspace. */
+  remixOfPublicationId?: string;
+  /** Shelf receipt for this owned game when its cloud copy completed. */
+  shelfProjectId?: string;
+  shelfRevision?: string;
+  /** Immutable Shelf revision of the last verified playable delivery of this owned game. */
+  deliveredShelfRevision?: string;
+  /** Up to 3 verified playtest screenshot paths inside the project (`assets/...`), persisted across turns. */
+  gameplayScreenshots?: string[];
+  /** Stored self-test verification bound to the playable source digest and Shelf revision. */
+  selfTestVerification?: GameSelfTestVerification;
   controls: string;
   /** Optional per-locale title, description and controls shipped with the game (e.g. { 'zh-CN': { title, description } }). */
   i18n?: Record<string, { title?: string; description?: string; controls?: string }>;
@@ -105,8 +212,8 @@ export type GameCard = {
   };
   /** Provenance recorded when an external MCP client creates, edits, or presents this workspace game. */
   mcpOrigin?: ExternalMcpOrigin;
-  /** Persisted quick-remix look, numbers, hero, and drawn-theme asset overrides saved on this copy. */
-  remixState?: GameRemixState;
+  /** Optional public ad placements manifest declared in game.json (channel-agnostic; never stores real ad unit IDs). */
+  ads?: GameAdsManifest;
   createdAt: string;
   updatedAt: string;
 };
@@ -121,15 +228,39 @@ export type GameTrailer = {
   status: GameTrailerStatus;
   /** 0–1 overall progress, when known. */
   progress?: number;
-  /** Served MP4 of the finished trailer (game-relative URL under /api/games/:id/play/). */
+  /** Playback URL of the finished MP4. Cloud playback requires the owner's credentials. */
   videoUrl?: string;
   /** Raw gameplay clips recorded for the trailer. */
   clips?: string[];
+  /** How many gameplay clips are recorded so far; set from the start of the run and after each finished clip. */
+  recordedClips?: number;
+  /** How many gameplay clips the recording plans (`GAME_TRAILER_CLIPS`); recording may end with fewer. */
+  totalClips?: number;
+  /**
+   * While the trailer is running, when its current step began (ISO time). During recording each clip is a step, so
+   * this is when the clip now being recorded began.
+   */
+  stepStartedAt?: string;
   /** The OpenMotion video project, so the user can keep editing the trailer in the Motion editor. */
   projectId?: string;
   error?: string;
   updatedAt: string;
 };
+
+/** How many gameplay clips a trailer recording plans (the clip loop of `recordGameClips` in game-projects.ts). */
+export const GAME_TRAILER_CLIPS = 3;
+
+/**
+ * Overall progress once `recorded` of `total` clips are recorded. Recording spans 0–0.4 and composing starts at 0.4,
+ * so three clips report 0.1, 0.2 and 0.3, leaving the last slice for uploading the recording.
+ */
+export function gameTrailerRecordingProgress(recorded: number, total: number = GAME_TRAILER_CLIPS): number {
+  const done = Math.max(0, Math.min(recorded, total));
+  return total > 0 ? Math.round((0.4 * done / (total + 1)) * 100) / 100 : 0;
+}
+
+/** What deleting a game reports about the trailer run it cancelled: the step the run was on. */
+export type CancelledGameTrailer = { status: 'cancelled'; stage: 'recording' | 'composing' | 'rendering' };
 
 /** A game folder the catalog could not read (an interrupted create or a malformed game.json); the other games still load. */
 export type GameCatalogIssue = { id: string; message: string };
@@ -189,59 +320,59 @@ export type ThemeAiPartSpec = {
   describe?: string; view?: HeroAiView; subject?: HeroAiSubject; fit?: 'cover' | 'contain';
 };
 
-/** One persisted or incoming asset override (such as an AI-drawn theme part) for a remix copy. */
-export type GameRemixAssetOverride = {
-  /** Game-relative file path once persisted, or an image data URL while being sent from Studio. */
-  src: string;
-  fit?: 'cover' | 'contain';
-};
+/** True when a part is drawn as a cut-out on a transparent background. */
+export const isCutOut = (part: ThemeAiPartSpec) => part.transparent ?? (part.role === 'hero' || part.role === 'prop');
 
-/** Quick-remix selection persisted on a workspace copy's `game.json` so shares, exports, and reloads match Studio. */
+/** How the game fits a part into the original picture's frame (sent with `og-asset`). */
+export const partFit = (part: ThemeAiPartSpec | undefined): 'cover' | 'contain' => part?.fit ?? (part && !isCutOut(part) ? 'cover' : 'contain');
+
+export type GameRemixAssetOverride = { src: string; fit?: 'cover' | 'contain' };
+export type GameRemixFileOverride = { slot: string; applied: string; original?: string };
 export type GameRemixState = {
+  /** Images written to declared template paths, and their copy-local originals for a reversible edit. */
+  fileOverrides?: Record<string, GameRemixFileOverride>;
   skinId: string;
   params: Record<string, number>;
-  /** Game-relative path of the replacement hero picture (e.g. `heroes/h6.png` or `remix-assets/hero-...png`). */
   hero?: string;
-  /** Asset key in the game bundle replaced by `hero` (from template `remix.heroAsset`, e.g. `car`). */
   heroAsset?: string;
-  /** Additional live asset overrides (e.g. AI-drawn theme parts) keyed by asset name. */
   assets?: Record<string, GameRemixAssetOverride>;
-  /** True when the Agent redrew the hero file directly so a drawn theme's hero does not cover it. */
   agentHero?: boolean;
 };
 
-/** Payload sent by Studio to save quick-remix state on an existing workspace copy. */
-export type GameRemixStateInput = {
+/** Fields and artwork slots are declared by the selected publication's game.json remix manifest. */
+export type GameCustomization = {
   skinId?: string;
   params?: Record<string, number>;
-  /** Game-relative file path or `data:image/...` URL for uploaded/AI-drawn hero. */
-  hero?: string | null;
-  heroAsset?: string | null;
-  /** Live asset overrides (game-relative file paths or `data:image/...` URLs for AI-drawn themes). */
-  assets?: Record<string, GameRemixAssetOverride> | null;
+  images?: Record<string, string>;
+  /** A generated theme layered over the template's original skin. */
+  themeId?: string;
+  /** The selected hero takes precedence over a theme's hero slot. */
+  hero?: string;
+  /** Keep the copy's own hero file after an Agent redraw. */
   agentHero?: boolean;
 };
 
 /** Optional metadata overrides applied when remixing an existing local game or template. */
 export type GameRemixOptions = {
+  customization?: GameCustomization;
+  templatePublicationId?: string;
   genre?: GameGenre | null;
   style?: GameStyle | null;
   setting?: GameSetting | null;
   orientation?: 'landscape' | 'portrait' | null;
+  /** The first-send request ID: remixing again with the same ID and options returns the same copy. */
+  requestId?: string;
   /** Promote a pristine built-in template copy straight to ready when no agent build turn follows. */
   ready?: boolean;
-  /** Prebuilt look or AI theme id the player picked. Persisted on the created copy. */
+  /** Prebuilt look to apply to the playable copy. */
   skinId?: string;
-  /** Tunable numbers that differ from the template defaults. Persisted on the created copy. */
+  /** Numeric overrides declared by the selected template. */
   params?: Record<string, number>;
-  /** Selected replacement hero (game-relative path or `data:image/...` URL). Persisted on the created copy. */
-  hero?: string;
-  /** Asset key in the game bundle replaced by `hero` (from template `remix.heroAsset`). */
-  heroAsset?: string;
-  /** Additional live asset overrides (e.g. AI-drawn theme parts). Persisted on the created copy. */
-  assets?: Record<string, GameRemixAssetOverride>;
+
   /** Start from a clean editable starter scaffold instead of copying a compiled bundle's 900+ engine files. */
   cleanScaffold?: boolean;
+  /** Optional explicit runtime kits to copy when `cleanScaffold` is enabled. */
+  runtimeKits?: GameRuntimeKitId[];
 };
 
 /** True when a game is a complete, playable built-in local template eligible for zero-rebuild remix delivery. */
@@ -282,6 +413,7 @@ export function hasOriginalRemakeIntent(
 export type GameComplianceStatus = 'clean' | 'needs-compliance' | 'template-risk';
 
 export type GameComplianceAuditSummary = {
+  revision?: string;
   status: GameComplianceStatus;
   passed: boolean;
   checksPassed: number;
@@ -295,111 +427,111 @@ export type GameComplianceAuditSummary = {
  * backed by upgraded full-bleed covers and hover preview clips instead of arbitrary A-Z folder names.
  */
 export const CURATED_TOP_EARNING_ORDER: readonly string[] = [
-  // Tier 1 (Top 1–30): First-fold viral blockbusters & 3D showcase hits
+  // Tier 1 (Top 1–30): Distributed flagship anchors, 30d high-remix breakouts, & fresh 3D/landscape showcases
   'catch-goose-3d',
   'plants-vs-zombies',
-  'archero-bow-legend',
-  'billiards-3d-pro',
-  'screw-puzzle',
-  'fruit-slash-frenzy',
-  'tile-stack',
-  'dream-kitchen-chef',
-  'watermelon-merge-3d',
-  'beach-soccer-pro',
-  'haunted-dorm-clash',
-  'big-hero-squad',
-  'backpack-hero',
-  'bear-dash-runner',
-  'arrow-out-3d',
-  'hoop-dunk-master',
-  '3d-mahjong',
-  'zuma-marble-blast',
-  'bus-queue-sort',
-  'heroes-tactics-war',
-  'block-blast',
-  'billiards-trick-shot',
-  'monkey-mart-idle',
-  'assault-duel-combat',
-  'parking-jam-hero',
-  'battle-cats-clash',
-  'knit-yarn-unravel',
-  'human-cannon-blast',
-  'dungeon-escape-horde',
+  'boba-tea-adventure',
+  'breakout-siege-3d',
   'apex-drift-3d',
-
-  // Tier 2 (Top 31–65): High-recognition mini-game classics & second-fold hits
-  'save-the-dog',
-  'gold-miner',
-  'goods-sort-master',
-  'doomsday-survivor',
-  'supermarket-tycoon',
-  'sand-tetris',
+  'screw-puzzle',
+  'village-guard-td',
+  'dream-kitchen-chef',
+  'dungeon-escape-horde',
+  'heroes-tactics-war',
+  'backpack-hero',
+  'jump-jump-3d',
   'crowd-rush-3d',
-  'water-sort-puzzle',
-  'zombie-siege-3d',
-  'cut-the-rope-mini',
-  'rope-untangle-3d',
-  'knife-throw-frenzy',
+  'assault-duel-combat',
   'candy-match',
   'dino-island-3d',
-  'jump-jump-3d',
-  'life-restart-sim',
-  'cube-chain-2048',
-  'drift-king-rush',
-  'yarn-sort-color',
-  'merge-plants-zombies',
-  'earn-100-million',
-  'chinese-chess-solo',
-  'car-klotski-3d',
-  'alien-sniper-3d',
-  'garden-makeover-match',
-  'mermaid-pin-rescue',
-  'blade-spin-survivor',
-  'blossom-bloom-match',
-  'five-star-clinic',
-  'flappy-pixel-bird',
-  'catch-piggy',
-  'happy-glass-draw',
-  'battle-cars-arena',
-  'my-burger-bistro',
-  'magic-tower-rpg',
-
-  // Tier 3 (Top 66–100): Polished 3D action, cozy tycoons, & evergreen puzzle/board staples
-  'gomoku-ai-pro',
-  'breakout-siege-3d',
-  'button-cut-200',
-  'kitty-snack-shop',
-  'hanzi-meme',
-  'corgi-dash-run',
-  'tetris-blast-boom',
-  'ace-archer-3d',
-  'doctor-sim-3d',
-  'classic-sudoku-pro',
-  'bullet-storm-horde',
+  'archero-bow-legend',
+  'zuma-marble-blast',
+  'billiards-3d-pro',
+  'doomsday-survivor',
+  'tile-stack',
+  'supermarket-tycoon',
+  'bear-dash-runner',
   'fruit-bubble-pop',
-  'piggy-escape-jam',
-  'master-chef-bistro',
-  'ludo-aero-chess',
-  'blade-clash-arena',
-  'lipstick-pin-hit',
-  'boba-tea-adventure',
-  'merge-tower-defense',
-  'fire-water-duo',
-  'tower-stack-3d',
-  'pinball-bricks-2999',
+  'beach-soccer-pro',
+  'haunted-dorm-clash',
+  'arrow-out-3d',
+  'hoop-dunk-master',
+  'zombie-siege-3d',
+  '3d-mahjong',
+
+  // Tier 2 (Top 31–60): Expanded freshness wave — 3D racers, action hordes, cozy tycoons, & proven performers
+  'my-burger-bistro',
   'monkey-dash-3d',
-  'ceo-comeback-sim',
-  'number-link-2248',
+  'save-the-dog',
+  'bus-queue-sort',
+  'ace-archer-3d',
+  'parking-jam-hero',
+  'block-blast',
+  'drift-king-rush',
+  'gold-miner',
+  'watermelon-merge-3d',
+  'big-hero-squad',
+  'monkey-mart-idle',
+  'goods-sort-master',
+  'battle-cats-clash',
+  'fruit-slash-frenzy',
+  'doctor-sim-3d',
+  'alien-sniper-3d',
+  'car-klotski-3d',
+  'billiards-trick-shot',
+  'corgi-dash-run',
+  'rope-untangle-3d',
+  'garden-makeover-match',
+  'battle-cars-arena',
+  'cube-chain-2048',
+  'knife-throw-frenzy',
+  'magic-tower-rpg',
+  'tower-stack-3d',
+  'five-star-clinic',
+  'merge-tower-defense',
+  'cut-the-rope-mini',
+
+  // Tier 3 (Top 61–100): Polished 3D action, cozy tycoons, narrative hits, & evergreen puzzle/board staples
+  'kitty-snack-shop',
+  'bullet-storm-horde',
+  'mermaid-pin-rescue',
+  'piggy-escape-jam',
+  'daily-drift-3d',
+  'blossom-bloom-match',
+  'master-chef-bistro',
+  'blade-spin-survivor',
+  'sand-tetris',
+  'blade-clash-arena',
+  'fire-water-duo',
+  'water-sort-puzzle',
+  'chinese-chess-solo',
+  'master-hunter-3d',
+  'knit-yarn-unravel',
+  'happy-glass-draw',
+  'merge-plants-zombies',
+  'tetris-blast-boom',
+  'pinball-bricks-2999',
+  'human-cannon-blast',
+  'yarn-sort-color',
+  'gomoku-ai-pro',
+  'life-restart-sim',
+  'catch-piggy',
+  'ludo-aero-chess',
+  'flappy-pixel-bird',
   'catch-kitty-3d',
+  'lipstick-pin-hit',
+  'earn-100-million',
+  'button-cut-200',
+  'ball-laser-bounce',
   'pixel-air-strike',
+  'classic-sudoku-pro',
+  'number-link-2248',
+  'hanzi-meme',
   'pipe-twist-flow',
   'mahjong-kong-pop',
-  'master-hunter-3d',
+  'ceo-comeback-sim',
   'ring-stack-match',
-  'daily-drift-3d',
-  'ball-laser-bounce',
   'imperial-palace-merge',
-  'one-stroke-dots',
 ];
 
 const curatedOrderIndex = new Map(CURATED_TOP_EARNING_ORDER.map((id, index) => [id, index]));
@@ -482,4 +614,6 @@ export const wechatPublishInstructions = 'For WeChat Mini Game publishing, read 
 
 export const gameIntentPrecedenceInstructions = 'Treat UI composer selections (active tab, genre, style, setting, orientation, and playableAd/"Ad-revenue game" hints) as neutral metadata, never hard overrides of the user\'s message. Prioritize explicit user intent: (a) if the user is only asking a question, comparing engines/templates, evaluating feasibility, inspecting local code, or asking to align before starting, respond or inspect directly without building or editing game files; (b) distinguish full commercial/ad-monetized mini-games (persistent saves, long progression, optional in-game rewarded/interstitial ad placements) from buy-side playable ads (30–60s interactive ad creatives with no save storage and an App Store CTA); (c) apply references/game-playable-ad.md only when the user actually wants a short interactive ad creative, and if a pre-created draft has mismatched playableAd or orientation flags from UI defaults, correct them with openmotion_game_update_meta before building.';
 
-export const gameAssetInstructions = 'Follow media routing in opendesign://workflow/game/start for every Game Studio project unless the user explicitly requested pure-code / zero-asset output: even when the user does not mention AI assets, elevate quality with multimodal models (default packs unless minimalist/text-only styling is asked — for 2D games: 3–4 cohesive visuals sharing one pinned style prefix + looping BGM + crisp core action SFX; for interactive ad creatives: 1 illustrated backdrop + 1–2 full-body hero/prop sprites + upbeat looping BGM + action/reward SFX; and for 3D briefs: isolated concepts or orthographic 3-view turnaround images into Image-to-3D when live 3D is available — prioritizing 1–2 P0 actors/props with operation="rig_retarget" and multi-clip rigPreset "mixamo-combat"/"mixamo-locomotion", or 1-step operation="retarget" on existing rigTaskId, plus vendor/HumanoidRigController.js). Run read-only live capability discovery first in ONE parallel turn via opendesign_discover(target="providers", modality="image"|"audio") plus opendesign_discover(target="capabilities", modality="3d") on 3D briefs (never pass modality:"3d" to target="providers"); only call opendesign_discover(target="models", refresh=true) or opendesign_discover(target="capabilities", action="describe", id=...) when providers/capabilities lacks needed model IDs or schema — never stack redundant discovery calls. If discovery reports paidGenerationPolicy="forbid", skip paid generation upfront and fall back directly to procedural/CC0 art and WebAudio. Prefer usable signed-in OpenDesign models (mediaEntitlement "included" or signed-in "unknown", or listed in entitledModelIds) or BYOK. When no usable provider fits a planned modality: if signed out with no API key (agent_media_signed_out), you MUST call opendesign_present with the modality-scoped settingsHandoff; if signed in without multimodal access (Free/Go mediaEntitlement "not-included", agent_media_upgrade_free / agent_media_upgrade_go), you MUST call opendesign_present with that settingsHandoff (and share upgrade.url if returned) and state that multimodal generation requires subscribing to OpenDesign Plus (or adding an API key); if rejected (agent_media_key_rejected), call opendesign_present with settingsHandoff to replace it. Pause until the user replies (then re-run opendesign_discover(target="providers", modality=...) which refreshes account billing); do not proactively offer or fall back to code-placeholder assets to bypass official multimodal generation. Fall back to procedural/CC0 art and WebAudio BGM/SFX only when paidGenerationPolicy is "forbid" or the user explicitly declines generation or requests pure-code output (or for the 3D mesh step alone when no live 3D model is yet available, while still running image/audio discovery and onboarding normally). Never pre-block Plus+ on cached hasBalance; on real low-balance failure ("balance is too low" / insufficient_balance), stop without retrying, call opendesign_present(target="workspace_surface", surface="providers", entry="agent_media_balance_low"), and ask the user to top up and reply to resume. When usable models are ready, obtain one batched spend consent when required (skip if already granted or managed by Studio/host generation consent settings; stop after plan + that consent question if waiting), submit concurrently via opendesign_capability_run, author core game code while jobs run, await parallel jobs in ONE call via opendesign_job_read(action="wait_all", jobIds=[...]) (fall back cleanly after 1 GENERATION_TIMED_OUT on non-blocking secondary assets), skip optional asset renaming, inspect completed images once via opendesign_asset_read (never re-read the same asset), embed whole literal /motion-api/assets/<assetId>/versions/<versionId>/media URLs (or import local .glb models), gate placeholders only with if (url) (never startsWith("/")), and load canvas sprites with offscreen new Image().';
+export const gameSelfTestInstructions = 'Before marking any new or modified game ready, implement or update window.__omGame.runSelfTests(). Return named { pass: boolean, detail?: string } checks that execute the same production rules on isolated inputs and cover scoring, progression and win/loss as applicable. Run playtest with requireSelfTests: true. Fix the named failing rule or the missing/invalid hook and rerun verification before ready. When hasLogicModule=true, also simulate deterministic routes and verify score, progression and terminal outcomes against the game rules.';
+
+export const gameAssetInstructions = 'Follow media routing in opendesign://workflow/game/start for every Game Studio project unless the user explicitly requested pure-code / zero-asset output: even when the user does not mention AI assets, elevate quality with multimodal models (default packs unless minimalist/text-only styling is asked — for 2D games: 3–4 cohesive visuals sharing one pinned style prefix + looping BGM + crisp core action SFX; for interactive ad creatives: 1 illustrated backdrop + 1–2 full-body hero/prop sprites + upbeat looping BGM + action/reward SFX; and for 3D briefs: isolated concepts or orthographic 3-view turnaround images into Image-to-3D when live 3D is available, routing by live discovery + capability within the 3-unit 3D soft cap [rig_retarget=3, rig/retarget=1, static=1] — prioritizing 1–2 P0 actors/props with operation="rig_retarget" and multi-clip rigPreset "mixamo-combat"/"mixamo-locomotion", or 1-step operation="retarget" on existing rigTaskId, plus vendor/HumanoidRigController.js; for utility props, reuse & semantic-recolor the 42 built-in opengame-kits white-box GLBs via opendesign_catalog(kind="models_3d", action="search", query="opengame-kits") + opendesign_asset_write(action="acquire_catalog", catalogId="opengame-kits:<id>") in low-poly/arcade/sci-fi/tower-defense/racing styles, while preferring procedural textured PBR over untextured low-poly white-box props in photorealistic or hand-painted styles to preserve visual cohesion). Run read-only live capability discovery first in ONE parallel turn via opendesign_discover(target="providers", modality="image"|"audio") plus opendesign_discover(target="capabilities", modality="3d") on 3D briefs (never pass modality:"3d" to target="providers"); only call opendesign_discover(target="models", refresh=true) or opendesign_discover(target="capabilities", action="describe", id=...) when providers/capabilities lacks needed model IDs or schema — never stack redundant discovery calls. If discovery reports paidGenerationPolicy="forbid", skip paid generation upfront and fall back directly to procedural/CC0 art and WebAudio. Prefer usable signed-in OpenDesign models (mediaEntitlement "included" or signed-in "unknown", or listed in entitledModelIds) or BYOK. When no usable provider fits a planned modality: if signed out with no API key (agent_media_signed_out), you MUST call opendesign_present with the modality-scoped settingsHandoff; if signed in without multimodal access (Free/Go mediaEntitlement "not-included", agent_media_upgrade_free / agent_media_upgrade_go), you MUST call opendesign_present with that settingsHandoff (and share upgrade.url if returned) and state that multimodal generation requires subscribing to OpenDesign Plus (or adding an API key); if rejected (agent_media_key_rejected), call opendesign_present with settingsHandoff to replace it. Pause until the user replies (then re-run opendesign_discover(target="providers", modality=...) which refreshes account billing); do not proactively offer or fall back to code-placeholder assets to bypass official multimodal generation. Fall back to procedural/CC0 art and WebAudio BGM/SFX only when paidGenerationPolicy is "forbid" or the user explicitly declines generation or requests pure-code output (or for the 3D mesh step alone when no live 3D model is yet available, while still running image/audio discovery and onboarding normally). Never pre-block Plus+ on cached hasBalance; on real low-balance failure ("balance is too low" / insufficient_balance), stop without retrying, call opendesign_present(target="workspace_surface", surface="providers", entry="agent_media_balance_low"), and ask the user to top up and reply to resume. When usable models are ready, obtain one batched spend consent when required (skip if already granted or managed by Studio/host generation consent settings; stop after plan + that consent question if waiting), submit concurrently via opendesign_capability_run, author core game code while jobs run, await parallel jobs in batch via opendesign_job_read(action="wait_all", jobIds=[...]) (re-call on pending IDs; fall back cleanly after 1 GENERATION_TIMED_OUT on non-blocking secondary assets), skip optional asset renaming, inspect completed images once via opendesign_asset_read (never re-read the same asset), embed whole literal /motion-api/assets/<assetId>/versions/<versionId>/media URLs (or import local .glb models), gate placeholders only with if (url) (never startsWith("/")), and load canvas sprites with offscreen new Image().';

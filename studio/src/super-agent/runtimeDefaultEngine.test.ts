@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentRuntimeInfo } from '../../../shared/agent-runtimes';
 import type { LocalAgent } from '../../../shared/local-agents';
-import { defaultEngineForRuntime, effectiveEngineForRuntime } from './runtimeDefaultEngine';
+import { defaultEngineForRuntime, effectiveEngineForRuntime, preferredCloudModel } from './runtimeDefaultEngine';
 
 const agent = (id: string): LocalAgent => ({ id, installed: true, auth: 'signed-in', models: [] } as unknown as LocalAgent);
 
@@ -34,5 +34,41 @@ describe('effectiveEngineForRuntime', () => {
 
   it('prefers the launching app\'s Agent when the Bridge runs it', () => {
     expect(effectiveEngineForRuntime(bridge(['codex', 'claude']), 'gemini', localAgents, savedDefault, 'claude', false)).toBe('claude');
+  });
+});
+
+describe('preferredCloudModel', () => {
+  const pilot = (models: { id: string; default?: boolean }[]): AgentRuntimeInfo => ({
+    id: 'pilot',
+    kind: 'hosted',
+    name: 'Cloud',
+    status: 'online',
+    agents: [{ id: 'pilot', installed: true, auth: 'signed-in', models } as unknown as LocalAgent],
+    runnableAgentIds: ['pilot'],
+  } as AgentRuntimeInfo);
+  const runtime = pilot([{ id: 'vela/a' }, { id: 'vela/flash', default: true }, { id: 'vela/b' }]);
+
+  it('restores the last pick while the runtime still lists it', () => {
+    expect(preferredCloudModel(runtime, 'pilot', 'vela/b')).toBe('vela/b');
+  });
+
+  it('follows the Pilot default even when deepseek-v4.1-flash-1214 is also listed and preserves explicit user choices', () => {
+    const target = 'deepseek-v4.1-flash-1214';
+    for (const id of [target, `deepseek/${target}`]) {
+      const catalog = pilot([{ id: 'vela/flash', default: true }, { id: `${id}-eco` }, { id }]);
+      expect(preferredCloudModel(catalog, 'pilot', null)).toBe('vela/flash');
+      expect(preferredCloudModel(catalog, 'pilot', 'retired')).toBe('vela/flash');
+      expect(preferredCloudModel(catalog, 'pilot', id)).toBe(id);
+    }
+  });
+
+  it('uses the Pilot default for a new user or a model that is no longer listed', () => {
+    expect(preferredCloudModel(runtime, 'pilot', null)).toBe('vela/flash');
+    expect(preferredCloudModel(runtime, 'pilot', undefined)).toBe('vela/flash');
+    expect(preferredCloudModel(runtime, 'pilot', 'vela/retired')).toBe('vela/flash');
+  });
+
+  it('returns nothing when the engine has no models', () => {
+    expect(preferredCloudModel(runtime, 'codex', 'vela/b')).toBeUndefined();
   });
 });

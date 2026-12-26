@@ -7,7 +7,7 @@ import { WorkspaceStore } from '../workspace.ts';
 import { accountResumableMedia, isModelRunnableOnProvider, legacyRemoteTerminal, modelReferenceLimit, resumableJob, mediaProviders, modalities, type Agent, type GenerateInput, type GenerationJob, type GatewayStatus, type Model, type Modality, type ProviderId, type ProviderState } from '../shared/gateway.ts';
 import { builtinModels, discoverModels, modelKey, providerIds, providerLabels, validModelId } from './catalog.ts';
 import { detectAgents, generateCodexImage } from './agents.ts';
-import { downloadMedia, mediaType, publicProviderFetch, ProviderError, retryRead, withErrorMeta, type Fetcher } from './network.ts';
+import { boundedUpstreamCode, downloadMedia, mediaType, publicProviderFetch, ProviderError, retryRead, withErrorMeta, type Fetcher } from './network.ts';
 import { providerAdapters, waveSpeedModels } from './providers.ts';
 import { cloudModels, productionApi } from './opendesign.ts';
 import { defaultGatewayProviderRank, sortModelsWithinProviders } from '../shared/opendesign-models.ts';
@@ -15,6 +15,12 @@ import { ProviderConnections, canAutoRouteCodex, type GatewayConfig } from './co
 import { isGatewayProvider, isMediaProvider, registeredProvider } from '../shared/provider-registry.ts';
 import { compatibleProvider } from './compatible.ts';
 import { OpenDesignAccount } from './account.ts';
+import {
+  BALANCE_GATE_ERROR_CODES,
+  CONCURRENCY_GATE_ERROR_CODES,
+  PLAN_GATE_ERROR_CODES,
+  resolvePlanConcurrencySlotCap,
+} from '../shared/monetization-gate.ts';
 import { renameWithWinRetry, retryBusyFs } from '../shared/fs-retry.ts';
 import { accountMediaState } from './account-media.ts';
 import { AssetLibrary } from './asset-library.ts';
@@ -96,15 +102,15 @@ type ResultTelemetry = LiveTimings & {
 /** Queued input-image snapshot; the first keeps its historical name for older jobs. */
 const referenceFile = (index: number, mimeType: string) => (index ? `reference-${index}.` : 'reference.') + (mimeType === 'image/jpeg' ? 'jpg' : mimeType.split('/')[1]);
 
-/** Modality-specific generation timeouts replacing the legacy flat 15m/30m cap. */
+/** Modality-specific generation timeouts with generous headroom so slow downloads never abort paid outputs. */
 export const DEFAULT_MODALITY_TIMEOUT_MS: Readonly<Record<string, number>> = {
-  image: 3 * 60_000,
-  audio: 2.5 * 60_000,
-  '3d': 12 * 60_000,
-  mesh: 12 * 60_000,
-  model3d: 12 * 60_000,
-  world: 12 * 60_000,
-  video: 20 * 60_000,
+  image: 15 * 60_000,
+  audio: 15 * 60_000,
+  '3d': 15 * 60_000,
+  mesh: 15 * 60_000,
+  model3d: 15 * 60_000,
+  world: 15 * 60_000,
+  video: 30 * 60_000,
 };
 
 export function resolveModalityTimeoutMs(
@@ -143,10 +149,30 @@ type Options = {
   modalityTimeoutsMs?: Partial<Record<string, number>>;
   jobTimeoutMs?: number;
 };
-// 4 keeps OpenDesign Cloud/account batches 2x faster than the previous cap of 2 while staying below Cloud's 5-concurrent per-tier limit.
+// Verified against AMR prod `public.membership_entitlements.concurrency_limit`:
+// free = 3, go = 10, plus = 20, pro = 30, max = 30.
+// Paid OpenDesign tiers stay capped at 4 (2x faster than the legacy cap of 2);
+// free or unconfirmed account tiers stay capped at 3 across all concurrent account jobs
+// so local batches queue cleanly instead of colliding with the 3-slot free-tier limit.
 // Other providers (local Codex CLI and BYOK APIs without verified higher concurrency limits) remain capped at 2.
 const DEFAULT_MAX_CONCURRENT_JOBS = 4;
+const DEFAULT_MAX_CONCURRENT_FREE_ACCOUNT_JOBS = 3;
 const DEFAULT_MAX_CONCURRENT_OTHER_JOBS = 2;
+const KNOWN_PAID_ACCOUNT_PLANS = new Set([
+  'go',
+  'plus',
+  'pro',
+  'max',
+  'ultra',
+  'team',
+  'enterprise',
+  'team_go',
+  'team_plus',
+  'team_pro',
+  'team_max',
+  'team_ultra',
+  'team_enterprise',
+]);
 // Game asset batches routinely enqueue dozens of images and audio cues at once while active workers stay bounded by concurrency slots.
 export const DEFAULT_MAX_QUEUE_DEPTH = 100;
 const MAX_CONFIGURED_QUEUE_DEPTH = 500;
@@ -167,7 +193,7 @@ const CODEX_PRECHECK_NEGATIVE_COOLDOWN_MS = 2_000;
 const DEFAULT_AGENT_PROBE_GRACE_MS = 120_000;
 const DEFAULT_CLOUD_CATALOG_TTL_MS = 5 * 60_000;
 /** Bump whenever parsed Cloud media model fields change so upgraded installs refresh stale caches once automatically. */
-const CLOUD_CATALOG_SCHEMA_VERSION = 2;
+const CLOUD_CATALOG_SCHEMA_VERSION = 4;
 const CLOUD_MISS_RECHECK_COOLDOWN_MS = 30_000;
 const DEFAULT_CODEX_CIRCUIT_COOLDOWN_MS = 10 * 60_000;
 const CODEX_CIRCUIT_IMMEDIATE_TRIP_CODES = new Set<string>([
@@ -195,9 +221,12 @@ const BUSY_UPSTREAM_CODES = new Set([
   'upstream_capacity_unavailable',
   'upstream_rate_limited',
   'provider_concurrency_exceeded',
+  'rate_limited',
   'rate_limit_exceeded',
+  'too_many_requests',
   'tier_limit_exceeded',
   'video_concurrency_limit_exceeded',
+  ...CONCURRENCY_GATE_ERROR_CODES,
 ]);
 const isOpenDesignConcurrencyProvider = (provider: string) => provider === 'opendesign' || provider === 'account';
 const jobLane = (job: Pick<GenerationJob, 'model' | 'modality'>) => `${job.model.provider}:${job.modality}`;
@@ -470,8 +499,41 @@ export class ModelGateway {
     }
     return laneCooldown;
   }
-  private defaultLaneConcurrency(provider: ProviderId): number {
+  private accountConcurrencyCap(job?: Pick<GenerationJob, 'accountPlan'>): number {
     const maxTotal = Math.max(1, Math.min(20, this.options.maxConcurrentJobs ?? DEFAULT_MAX_CONCURRENT_JOBS));
+    const dynamicLimit = this.account.concurrencyLimit();
+    if (dynamicLimit !== undefined && Number.isFinite(dynamicLimit) && dynamicLimit >= 1) {
+      return Math.min(maxTotal, Math.floor(dynamicLimit));
+    }
+    const livePlan = this.account.knownPlan();
+    const jobPlan = typeof job?.accountPlan === 'string' ? job.accountPlan.trim().toLowerCase() : '';
+    // Prefer the live billing plan over a persisted job snapshot so downgraded accounts cap at 3 immediately,
+    // and only raise to maxTotal for explicitly known paid tiers (leaving 'free', 'unknown', and empty at 3).
+    const effectivePlan = livePlan || jobPlan;
+    const isConfirmedPaid = KNOWN_PAID_ACCOUNT_PLANS.has(effectivePlan);
+    return isConfirmedPaid ? maxTotal : Math.min(maxTotal, DEFAULT_MAX_CONCURRENT_FREE_ACCOUNT_JOBS);
+  }
+  /**
+   * Account/plan concurrency cap persisted on concurrency-queued jobs for UI display,
+   * kept separate from the local worker scheduler cap (`defaultLaneConcurrency`).
+   */
+  private reportedAccountConcurrencyLimit(job?: Pick<GenerationJob, 'accountPlan'>): number | undefined {
+    const dynamicLimit = this.account.concurrencyLimit();
+    if (dynamicLimit !== undefined && Number.isFinite(dynamicLimit) && dynamicLimit >= 1) {
+      return Math.floor(dynamicLimit);
+    }
+    const livePlan = this.account.knownPlan();
+    const jobPlan = typeof job?.accountPlan === 'string' ? job.accountPlan.trim().toLowerCase() : '';
+    const effectivePlan = livePlan || jobPlan;
+    if (!effectivePlan || effectivePlan === 'unknown') return undefined;
+    if (effectivePlan === 'free' || effectivePlan === 'team_basic' || KNOWN_PAID_ACCOUNT_PLANS.has(effectivePlan)) {
+      return resolvePlanConcurrencySlotCap(effectivePlan);
+    }
+    return undefined;
+  }
+  private defaultLaneConcurrency(provider: ProviderId, job?: Pick<GenerationJob, 'accountPlan'>): number {
+    const maxTotal = Math.max(1, Math.min(20, this.options.maxConcurrentJobs ?? DEFAULT_MAX_CONCURRENT_JOBS));
+    if (provider === 'account') return this.accountConcurrencyCap(job);
     return isOpenDesignConcurrencyProvider(provider) ? maxTotal : Math.min(maxTotal, DEFAULT_MAX_CONCURRENT_OTHER_JOBS);
   }
   private getActiveLaneThrottle(lane: string, now: number): LaneThrottleState | undefined {
@@ -517,14 +579,14 @@ export class ModelGateway {
     });
     return cooldownUntil;
   }
-  private recordLaneSuccess(job: Pick<GenerationJob, 'model' | 'modality'>, claimSeq: number) {
+  private recordLaneSuccess(job: Pick<GenerationJob, 'model' | 'modality' | 'accountPlan'>, claimSeq: number) {
     const lane = jobLane(job);
     const throttle = this.laneThrottle.get(lane);
     if (!throttle) return;
     // Only relax backpressure after a job claimed under the throttled regime succeeds,
     // so an already-in-flight job from the prior burst wave cannot clear a fresh cooldown.
     if (claimSeq <= throttle.triggeredAfterSeq) return;
-    const defaultCap = this.defaultLaneConcurrency(job.model.provider);
+    const defaultCap = this.defaultLaneConcurrency(job.model.provider, job);
     if (throttle.consecutiveHits <= 1 || throttle.maxConcurrent + 1 >= defaultCap) {
       this.laneThrottle.delete(lane);
       return;
@@ -539,24 +601,65 @@ export class ModelGateway {
     job: Pick<GenerationJob, 'model' | 'providerOrigin'>,
     error: unknown,
     current: Pick<GenerationJob, 'remoteId' | 'remoteTerminal' | 'attemptKind'>,
-  ): { isBusy: boolean; canRequeue: boolean; kind?: 'pre_submit_busy' | 'remote_terminal_busy'; retryAfterMs?: number } {
+  ): {
+    isBusy: boolean;
+    canRequeue: boolean;
+    kind?: 'pre_submit_busy' | 'remote_terminal_busy';
+    queueReason?: 'concurrency_limit' | 'server_busy';
+    retryAfterMs?: number;
+  } {
     const errorSource = extractErrorSource(error);
     if (errorSource === 'download' || errorSource === 'storage') {
       return { isBusy: false, canRequeue: false };
     }
     const status = extractHttpStatus(error);
-    const upstreamCode = extractUpstreamErrorCode(error);
+    const extractStructuredUpstreamCode = (candidate: unknown): string | undefined => {
+      if (!candidate || typeof candidate !== 'object') return undefined;
+      const record = candidate as { upstreamCode?: unknown; errorCode?: unknown; code?: unknown };
+      if (typeof record.upstreamCode === 'string' && record.upstreamCode.trim()) {
+        return boundedUpstreamCode(record.upstreamCode.trim())?.toLowerCase();
+      }
+      if (typeof record.errorCode === 'string' && record.errorCode.trim()) {
+        return boundedUpstreamCode(record.errorCode.trim())?.toLowerCase();
+      }
+      if (
+        typeof record.code === 'string'
+        && record.code.trim()
+        && !/^(?:E[A-Z0-9_]+|ERR_[A-Z0-9_]+|UND_ERR_[A-Z0-9_]+)$/.test(record.code.trim())
+      ) {
+        return boundedUpstreamCode(record.code.trim())?.toLowerCase();
+      }
+      return undefined;
+    };
+    const rawUpstreamCode =
+      extractStructuredUpstreamCode(error)
+      ?? (error && typeof error === 'object' ? extractStructuredUpstreamCode((error as { cause?: unknown }).cause) : undefined);
     const retryable = error && typeof error === 'object' ? (error as { retryable?: unknown }).retryable === true : false;
     const rawRetryAfter = error && typeof error === 'object' ? (error as { retryAfterMs?: unknown }).retryAfterMs : undefined;
     const retryAfterMs = typeof rawRetryAfter === 'number' && Number.isFinite(rawRetryAfter) && rawRetryAfter > 0
       ? rawRetryAfter
       : undefined;
     const retryAfterExceedsPolicy = retryAfterMs !== undefined && retryAfterMs > MAX_RETRY_AFTER_COOLDOWN_MS;
-    const isBusyCode = Boolean(upstreamCode && BUSY_UPSTREAM_CODES.has(upstreamCode));
-    const isPreSubmitBusy = !current.remoteId
-      && ((status === 429 && (!upstreamCode || isBusyCode)) || (status === 503 && isBusyCode));
-    const isRemoteTerminalBusy = Boolean(current.remoteTerminal && isBusyCode && retryable);
-    const isBusy = isPreSubmitBusy || (Boolean(current.remoteTerminal) && isBusyCode) || (status === 429 && (!upstreamCode || isBusyCode));
+    const isHardNonQueueable = Boolean(
+      rawUpstreamCode
+      && (
+        rawUpstreamCode === 'model_limit_exceeded'
+        || PLAN_GATE_ERROR_CODES.has(rawUpstreamCode)
+        || BALANCE_GATE_ERROR_CODES.has(rawUpstreamCode)
+      ),
+    );
+    const isConcurrencyCode = !isHardNonQueueable && Boolean(rawUpstreamCode && CONCURRENCY_GATE_ERROR_CODES.has(rawUpstreamCode));
+    const isProviderConcurrency = !isHardNonQueueable && rawUpstreamCode === 'provider_concurrency_exceeded';
+    const explicitNotRetryable = error && typeof error === 'object' && (error as { retryable?: unknown }).retryable === false;
+    const isBusyCode = !isHardNonQueueable && Boolean(rawUpstreamCode && (BUSY_UPSTREAM_CODES.has(rawUpstreamCode) || isConcurrencyCode));
+    const isPreSubmitBusy = !current.remoteId && !isHardNonQueueable
+      && ((status === 429 && (!rawUpstreamCode || isBusyCode)) || (status === 503 && isBusyCode)
+        || ((isConcurrencyCode || isProviderConcurrency) && (status === undefined || status === 429 || status === 503)));
+    const isRemoteTerminalBusy = Boolean(current.remoteTerminal && isBusyCode
+      && (retryable || isConcurrencyCode || (isProviderConcurrency && !explicitNotRetryable)));
+    const isBusy = isPreSubmitBusy
+      || (Boolean(current.remoteTerminal) && isBusyCode)
+      || (!isHardNonQueueable && status === 429 && (!rawUpstreamCode || isBusyCode));
     // Never auto-requeue explicit recovery attempts (`resume` must only poll the original task,
     // never submit a fresh paid generation), custom third-party Cloud origins whose idempotency
     // semantics are not controlled by official AMR (`productionApi`), or responses whose explicit
@@ -572,6 +675,7 @@ export class ModelGateway {
       isBusy,
       canRequeue,
       kind: isRemoteTerminalBusy ? 'remote_terminal_busy' : isPreSubmitBusy ? 'pre_submit_busy' : undefined,
+      ...(isBusy ? { queueReason: isConcurrencyCode ? 'concurrency_limit' : 'server_busy' } : {}),
       retryAfterMs,
     };
   }
@@ -960,7 +1064,6 @@ export class ModelGateway {
           maxInputImages: live.maxInputImages,
           nativeOptions: live.nativeOptions,
           ...(live.limits ? { limits: live.limits } : {}),
-          ...(live.schemaVoices?.length ? { schemaVoices: live.schemaVoices } : {}),
           ...(live.description ? { description: live.description } : {}),
           ...(live.recommendedCapabilities?.length ? { recommendedCapabilities: live.recommendedCapabilities } : {}),
         } : {}),
@@ -1598,7 +1701,7 @@ export class ModelGateway {
         const referenceCount = (input.library?.references?.length ?? 0) + (input.referenceAsset ? 1 : 0);
         let resolvedParameters: Record<string, unknown>;
         try {
-          resolvedParameters = resolveGenerationParameters(model, params, referenceCount > 0);
+          resolvedParameters = resolveGenerationParameters(model, params, input.library?.references ?? Boolean(input.referenceAsset));
           validateGenerationOptions(model, resolvedParameters, referenceCount > 0, model.generationOptions);
           assertOpenDesignMediaRequestParameters(model, resolvedParameters, input.prompt);
         } catch (error) {
@@ -1608,7 +1711,7 @@ export class ModelGateway {
           }
           throw error;
         }
-        // Video sends only a first frame; the project-direct referenceAsset route stays image-only as before.
+        // The project-direct referenceAsset route stays image-only.
         const referenceLimit = input.referenceAsset && input.modality !== 'image' ? 0 : modelReferenceLimit(model);
         if (referenceCount && model.provider === 'opendesign' && model.modality === 'image' && model.supportsImageReference === undefined) failSubmit('REFERENCE_UNSUPPORTED', 'reference_invalid', 'Image editing capability is unknown. Sync Cloud models before using references.');
         if (referenceCount && !referenceLimit) {
@@ -1625,6 +1728,17 @@ export class ModelGateway {
           failSubmit('REFERENCE_UNSUPPORTED', 'reference_invalid', message);
         }
         if (referenceCount > referenceLimit) failSubmit('REFERENCE_LIMIT_EXCEEDED', 'reference_invalid', `This model accepts at most ${referenceLimit} input image${referenceLimit === 1 ? '' : 's'}`);
+        if (input.modality === 'video' && input.library?.references?.length) {
+          const videoRefs = input.library.references;
+          const firstFrames = videoRefs.filter(item => item.role === 'first_frame').length;
+          const lastFrames = videoRefs.filter(item => item.role === 'last_frame').length;
+          const referenceImages = videoRefs.filter(item => item.role !== 'first_frame' && item.role !== 'last_frame').length;
+          if (firstFrames > 1) failSubmit('REFERENCE_CONFLICT', 'reference_invalid', 'At most one first_frame image is allowed.');
+          if (lastFrames > 1) failSubmit('REFERENCE_CONFLICT', 'reference_invalid', 'At most one last_frame image is allowed.');
+          if (lastFrames > 0 && firstFrames === 0) failSubmit('REFERENCE_CONFLICT', 'reference_invalid', 'An end frame requires a first frame.');
+          if ((firstFrames > 0 || lastFrames > 0) && referenceImages > 0) failSubmit('REFERENCE_CONFLICT', 'reference_invalid', 'First and end frames cannot be combined with reference images.');
+          if (lastFrames > 0 && referenceLimit < 2) failSubmit('REFERENCE_UNSUPPORTED', 'reference_invalid', 'This video model supports only a first frame and does not accept an end frame.');
+        }
         if (referenceCount && input.referenceAsset && input.library) failSubmit('REFERENCE_CONFLICT', 'reference_invalid', 'Choose library references or a project referenceAsset');
         if (model.provider === 'opendesign' && referenceCount && resolvedParameters.images !== undefined) failSubmit('REFERENCE_CONFLICT', 'reference_invalid', 'Choose pinned references or parameters.images for Cloud input');
         if (input.library) {
@@ -1659,7 +1773,7 @@ export class ModelGateway {
           ...(validHost ? { trackingHost: validHost } : {}) };
         const work = path.join(this.root, 'work', job.id);
         try {
-          const sources: { asset?: { assetId: string; versionId: string }; projectPath?: string }[] = input.referenceAsset ? [{ projectPath: input.referenceAsset }]
+          const sources: { asset?: { assetId: string; versionId: string; role?: 'first_frame' | 'last_frame' | 'reference' }; projectPath?: string }[] = input.referenceAsset ? [{ projectPath: input.referenceAsset }]
             : (input.library?.references ?? []).map(asset => ({ asset }));
           const openDesignUpload = ['account', 'opendesign'].includes(model.provider);
           const maxReferenceBytes = openDesignUpload ? OPEN_DESIGN_MAX_SOURCE_REFERENCE_BYTES : LOCAL_ADAPTER_MAX_REFERENCE_BYTES;
@@ -1683,7 +1797,13 @@ export class ModelGateway {
             if (bytes.length > maxReferenceBytes) failSubmit('REFERENCE_TOO_LARGE', 'reference_invalid', openDesignUpload ? OPEN_DESIGN_SOURCE_LIMIT_MESSAGE : 'Reference image exceeds 20 MB');
             if (!['png', 'jpg', 'webp'].includes(media.extension)) failSubmit('REFERENCE_INVALID_FORMAT', 'reference_invalid', 'Use a PNG, JPEG or WebP reference image');
             if (reference && hash(bytes) !== reference.version.sha256) failSubmit('REFERENCE_UNREADABLE', 'reference_invalid', 'Reference asset bytes have changed');
-            const snapshot = { path: item.projectPath ?? `asset:${item.asset!.assetId}/${item.asset!.versionId}`, sha256: hash(bytes), mimeType: media.mimeType, bytes: bytes.length };
+            const snapshot = {
+              path: item.projectPath ?? `asset:${item.asset!.assetId}/${item.asset!.versionId}`,
+              sha256: hash(bytes),
+              mimeType: media.mimeType,
+              bytes: bytes.length,
+              ...(item.asset?.role ? { role: item.asset.role } : {}),
+            };
             (job.references ??= []).push(snapshot); job.reference ??= snapshot;
             await mkdir(work, { recursive: true, mode: 0o700 });
             await writeFile(path.join(work, referenceFile(index, media.mimeType)), bytes, { flag: 'wx', mode: 0o600 });
@@ -2015,6 +2135,7 @@ export class ModelGateway {
           const maxOther = Math.min(maxTotal, DEFAULT_MAX_CONCURRENT_OTHER_JOBS);
           let totalSlots = Math.max(0, maxTotal - running.length);
           let otherSlots = Math.max(0, maxOther - running.filter(j => !isOpenDesignConcurrencyProvider(j.model.provider)).length);
+          let runningAccount = running.filter(j => j.model.provider === 'account').length;
           const runningByLane = new Map<string, number>();
           for (const job of running) {
             const lane = jobLane(job);
@@ -2047,12 +2168,15 @@ export class ModelGateway {
               const candidate = bucket[0];
               const isOpenDesign = isOpenDesignConcurrencyProvider(candidate.model.provider);
               if (!isOpenDesign && otherSlots <= 0) continue;
+              const accountCap = candidate.model.provider === 'account' ? this.accountConcurrencyCap(candidate) : undefined;
+              if (accountCap !== undefined && runningAccount >= accountCap) continue;
               const throttle = this.getActiveLaneThrottle(lane, now);
               if (throttle && throttle.cooldownUntil > now) {
                 noteWake(throttle.cooldownUntil);
                 continue;
               }
-              const laneCap = throttle ? throttle.maxConcurrent : (isOpenDesign ? maxTotal : maxOther);
+              const defaultCap = accountCap ?? (isOpenDesign ? maxTotal : maxOther);
+              const laneCap = throttle ? Math.min(throttle.maxConcurrent, defaultCap) : defaultCap;
               const inLane = runningByLane.get(lane) ?? 0;
               if (inLane >= laneCap) continue;
               if (inLane < chosenRunning || (inLane === chosenRunning && candidate.createdAt < chosenCreatedAt)) {
@@ -2066,6 +2190,7 @@ export class ModelGateway {
             next.push(job);
             totalSlots--;
             if (!isOpenDesignConcurrencyProvider(job.model.provider)) otherSlots--;
+            if (job.model.provider === 'account') runningAccount++;
             runningByLane.set(chosenLane, (runningByLane.get(chosenLane) ?? 0) + 1);
           }
           if (this.closed) return { claimed: [] as GenerationJob[], earliestWakeAt: undefined as number | undefined };
@@ -2134,7 +2259,18 @@ export class ModelGateway {
       new Error(`Generation timed out after ${Math.round(jobTimeoutMs / 1000)}s (${job.modality})`),
       { code: 'GENERATION_TIMED_OUT' as const, upstreamCode: 'timeout', retryable: false },
     );
-    const timeout = setTimeout(() => controller.abort(timeoutError), jobTimeoutMs);
+    const downloadTimeoutError = Object.assign(
+      new Error(`Download timed out after ${Math.round(jobTimeoutMs / 1000)}s (${job.modality})`),
+      { code: 'GENERATION_TIMED_OUT' as const, upstreamCode: 'timeout', retryable: false },
+    );
+    let timeout = setTimeout(() => controller.abort(timeoutError), jobTimeoutMs);
+    let downloadBudgetReset = false;
+    const resetTimeoutForDownload = () => {
+      if (downloadBudgetReset || controller.signal.aborted) return;
+      downloadBudgetReset = true;
+      clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(downloadTimeoutError), jobTimeoutMs);
+    };
     let checking = false;
     let cancelPollFailures = 0;
     const cancelPoll = setInterval(() => {
@@ -2195,6 +2331,7 @@ export class ModelGateway {
       return { key: (await this.credential(job.model.provider)).key };
     };
     const progress = async (phase: string, remoteId?: string, download?: GenerationJob['download']) => {
+      if (phase === 'downloading') resetTimeoutForDownload();
       const now = Date.now();
       await this.store.lock(async () => {
         const current = await this.getJob(job.id);
@@ -2206,7 +2343,7 @@ export class ModelGateway {
           const verified = await verifyDispatchLocked();
           if (verified.key !== key) throw new Error('Provider or model configuration changed; the queued task was not submitted');
         }
-        current.phase = phase; if (remoteId) { current.remoteId = remoteId; job.remoteId = remoteId; } if (download) current.download = download;
+        current.phase = phase; delete current.queueReason; if (remoteId) { current.remoteId = remoteId; job.remoteId = remoteId; } if (download) current.download = download;
         if (phase === 'remote_failed') current.remoteTerminal = true;
         current.updatedAt = now; await this.saveJob(current);
       });
@@ -2289,7 +2426,12 @@ export class ModelGateway {
         if (dispatch.cloudIdentity !== undefined) jobCloudIdentity = dispatch.cloudIdentity;
         if (job.model.provider === 'codex') codexDispatchGeneration = this.codexCircuitGeneration;
         let buffers: Buffer[];
-        const inputs = (job.references ?? (job.reference ? [job.reference] : [])).map((item, index) => ({ file: path.join(dir, referenceFile(index, item.mimeType)), mimeType: item.mimeType, bytes: item.bytes }));
+        const inputs = (job.references ?? (job.reference ? [job.reference] : [])).map((item, index) => ({
+          file: path.join(dir, referenceFile(index, item.mimeType)),
+          mimeType: item.mimeType,
+          bytes: item.bytes,
+          ...(item.role ? { role: item.role } : {}),
+        }));
         const reference = inputs[0]?.file;
         const willUploadReferences = !job.remoteId && inputs.length > 0 && job.modality !== 'audio'
           && (job.model.provider === 'opendesign' || job.model.provider === 'account');
@@ -2388,7 +2530,7 @@ export class ModelGateway {
           const totalOutputBytes = files.reduce((sum, f) => sum + f.bytes, 0);
           const attemptBusyRequeues = !current.attemptKind || current.attemptKind === 'initial' ? (current.busyRequeueCount ?? 0) : 0;
           const reconnectedCount = (finalTimings.reconnectedCount ?? 0) + attemptBusyRequeues;
-          current.state = 'completed'; current.phase = 'completed'; current.savePending = false; delete current.error; delete current.retryable; delete current.nextAttemptAt; delete current.queuedSinceAt; current.updatedAt = doneAt;
+          current.state = 'completed'; current.phase = 'completed'; current.savePending = false; delete current.error; delete current.retryable; delete current.nextAttemptAt; delete current.queuedSinceAt; delete current.queueReason; current.updatedAt = doneAt;
           await this.saveResult(current, {
             ...finalTimings,
             ...(reconnectedCount ? { reconnectedCount } : {}),
@@ -2459,6 +2601,15 @@ export class ModelGateway {
         ) {
           current.state = 'queued';
           current.phase = 'queued_busy';
+          current.queueReason = busy.queueReason ?? 'server_busy';
+          const planCap = job.model.provider === 'account' && current.queueReason === 'concurrency_limit'
+            ? this.reportedAccountConcurrencyLimit(current)
+            : undefined;
+          if (planCap !== undefined) {
+            current.concurrencyLimit = planCap;
+          } else {
+            delete current.concurrencyLimit;
+          }
           current.busyRequeueCount = (current.busyRequeueCount ?? 0) + 1;
           current.busyRequeueStartedAt ??= now;
           current.busyRequeueBudgetMs = projectedBusyBudgetMs;
@@ -2484,9 +2635,11 @@ export class ModelGateway {
         const finalTimings = stages.finish(failedAt);
         const unavailable = error instanceof Error && error.message.startsWith('SAVE_NOT_AVAILABLE:');
         const cause = abortedAtCatch && abortReason instanceof Error ? abortReason : error;
-        const timedOut = abortedAtCatch
+        const timedOutByWorker = abortedAtCatch
           && abortReason instanceof Error
           && (abortReason as { code?: unknown }).code === 'GENERATION_TIMED_OUT';
+        const timedOut = timedOutByWorker
+          || (cause instanceof Error && (cause as { code?: unknown }).code === 'GENERATION_TIMED_OUT');
         const interruptedByShutdown = (abortedAtCatch && abortReason instanceof Error && /^Worker (stopped|interrupted)\b/i.test(abortReason.message))
           || (error instanceof Error && /^Worker (stopped|interrupted)\b/i.test(error.message));
         current.state = 'failed';
@@ -2508,16 +2661,6 @@ export class ModelGateway {
         delete current.nextAttemptAt;
         delete current.queuedSinceAt;
         current.updatedAt = failedAt;
-        let message = timedOut
-          ? `Generation timed out after ${Math.round(jobTimeoutMs / 1000)}s (${job.modality}); no automatic retry was made`
-          : abortedAtCatch
-            ? 'Generation stopped or timed out; no automatic retry was made'
-            : error instanceof Error
-              ? error.message
-              : 'Generation failed';
-        if (key) message = message.replaceAll(key, '[redacted]');
-        if (resumableJob(current) && current.model.provider === 'opendesign') message += ' Check the original Cloud task with action=resume without paying again.';
-        current.error = message.slice(0, 500);
         const failurePhase: MediaGenerationFailurePhase = unavailable
           ? 'save_unavailable'
           : interruptedByShutdown
@@ -2527,6 +2670,21 @@ export class ModelGateway {
               : stages.activeStage === 'remote_task' || current.remoteTerminal
                 ? 'remote_task'
                 : stages.activeStage;
+        const timeoutPhaseLabel = failurePhase === 'saving'
+          ? 'Saving'
+          : abortReason === downloadTimeoutError
+            ? 'Download'
+            : 'Generation';
+        let message = timedOutByWorker
+          ? `${timeoutPhaseLabel} timed out after ${Math.round(jobTimeoutMs / 1000)}s (${job.modality}); no automatic retry was made`
+          : abortedAtCatch
+            ? 'Generation stopped or timed out; no automatic retry was made'
+            : error instanceof Error
+              ? error.message
+              : 'Generation failed';
+        if (key) message = message.replaceAll(key, '[redacted]');
+        if (resumableJob(current) && current.model.provider === 'opendesign') message += ' Check the original Cloud task with action=resume without paying again.';
+        current.error = message.slice(0, 500);
         const attemptBusyRequeues = !current.attemptKind || current.attemptKind === 'initial' ? (current.busyRequeueCount ?? 0) : 0;
         const reconnectedCount = (finalTimings.reconnectedCount ?? 0) + attemptBusyRequeues;
         await this.saveResult(current, {

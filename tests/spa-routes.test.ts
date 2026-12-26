@@ -1,9 +1,13 @@
+import { MODEL_HUB_LOCALES, injectLocalizedModelHubSeo, localizedModelHubRedirect } from '../shared/localized-model-hub.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   RESERVED_BACKEND_PREFIXES,
   SPA_ROUTE_PREFIXES,
   editorProjectIdFromPath,
+  gameBookmarkRedirect,
+  isEditorSpaPath,
+  isNotFoundSpaPath,
   isReservedBackendPath,
   isSpaRoutePath,
   isStandaloneSpaPath,
@@ -49,6 +53,8 @@ test('whitelisted SPA routes match while backend, missing asset, and source path
     '/studios/game',
     '/scenarios',
     '/scenarios/product-launch',
+    '/apps',
+    '/apps/drama-ad',
     '/game',
     '/skills',
     '/skills/kinetic-type',
@@ -62,10 +68,13 @@ test('whitelisted SPA routes match while backend, missing asset, and source path
     '/brand-kit/mine',
     '/settings',
     '/settings/providers',
+    '/account',
+    '/account/subscription',
     '/mcp-setup',
     '/templates',
     '/editor/project',
     '/editor/project.v2',
+    '/404',
   ];
   for (const route of allowed) {
     assert.equal(isSpaRoutePath(route), true, `expected SPA route: ${route}`);
@@ -92,6 +101,10 @@ test('whitelisted SPA routes match while backend, missing asset, and source path
     '/explore/chunk.js',
     '/settings/style.css',
     '/unknown-page',
+    '/apps/en',
+    '/apps/zh-CN',
+    '/apps/drama-ad/extra',
+    '/apps/en/models/nano-banana-3',
   ];
   for (const route of rejected) {
     assert.equal(isSpaRoutePath(route), false, `must not match SPA fallback: ${route}`);
@@ -122,8 +135,54 @@ test('standalone SPA paths skip native Studio pre-launch while editor paths extr
 
   assert.equal(isStandaloneSpaPath('/', '?project=project'), false);
   assert.equal(isStandaloneSpaPath('/editor/project'), false);
+  assert.equal(isStandaloneSpaPath('/models'), false);
+  assert.equal(isStandaloneSpaPath('/404'), true);
   assert.equal(editorProjectIdFromPath('/editor/my%20proj'), 'my proj');
   assert.equal(editorProjectIdFromPath('/explore'), null);
+});
+
+test('unknown and incomplete routes are classified as 404 rather than editor routes', () => {
+  for (const [pathname, search, hash] of [
+    ['/editor', '', ''],
+    ['/editor/proj-1', '', ''],
+    ['/', '?page=editor', ''],
+    ['/', '?project=proj-1', ''],
+    ['/', '?session=sess-1', ''],
+    ['/', '', '#project/proj-1'],
+    ['/', '?templates=1&embed=1', ''],
+    ['/', '?page=api&project=proj-1', '#project/proj-1'],
+  ] as const) {
+    assert.equal(isEditorSpaPath(pathname, search, hash), true, `expected editor route: ${pathname}${search}${hash}`);
+    assert.equal(isNotFoundSpaPath(pathname, search, hash), false, `editor route must not be 404: ${pathname}${search}${hash}`);
+  }
+
+  for (const [pathname, search, hash] of [
+    ['/404', '', ''],
+    ['/404/extra', '', ''],
+    ['/', '?page=404', ''],
+    ['/brand-kits', '', ''],
+    ['/brand-kits', '?project=proj-1', '#project/proj-1'],
+    ['/unknown-page', '', ''],
+    ['/projects/client-route', '', ''],
+    ['/create', '', ''],
+    ['/create/missing', '', ''],
+    ['/models', '', ''],
+    ['/studios', '', ''],
+    ['/studios/unknown', '', ''],
+    ['/templates/unknown', '', ''],
+    ['/editor/proj-1/extra', '', ''],
+    ['/', '?page=unknown', ''],
+    ['/', '?page=create&scene=missing', ''],
+    ['/', '?page=model', ''],
+  ] as const) {
+    assert.equal(isEditorSpaPath(pathname, search, hash), false, `must not classify as editor: ${pathname}${search}${hash}`);
+    assert.equal(isNotFoundSpaPath(pathname, search, hash), true, `expected 404 route: ${pathname}${search}${hash}`);
+  }
+
+  assert.equal(isNotFoundSpaPath('/', '?page=model-hub'), false);
+  for (const route of ['/model-hub', '/explore', '/brand-kit', '/design/deck', '/scenarios', '/apps', '/apps/drama-ad', '/studios/game', '/settings/local', '/templates', '/']) {
+    assert.equal(isNotFoundSpaPath(route), false, `valid route must not be 404: ${route}`);
+  }
 });
 
 test('spaPathnameToSearch maps semantic SPA pathnames to workspace query parameters', () => {
@@ -147,7 +206,102 @@ test('spaPathnameToSearch maps semantic SPA pathnames to workspace query paramet
   assert.equal(spaPathnameToSearch('/game', '?id=done'), '?page=game&game=done');
   assert.equal(spaPathnameToSearch('/game', '?game=explicit&id=legacy'), '?game=explicit&page=game');
   assert.equal(spaPathnameToSearch('/studios'), '?page=studios');
+  assert.equal(spaPathnameToSearch('/apps'), '?page=apps');
+  assert.equal(spaPathnameToSearch('/apps/drama-ad'), '?page=apps&appSlug=drama-ad');
+  assert.equal(spaPathnameToSearch('/apps/en/models/nano-banana-3'), '');
   assert.equal(spaPathnameToSearch('/templates'), '?templates=1');
   assert.equal(spaPathnameToSearch('/editor/proj-1'), '?page=editor&project=proj-1');
   assert.equal(spaPathnameToSearch('/', '?page=assets'), '?page=assets');
+  assert.equal(isStandaloneSpaPath('/account'), true);
+  assert.equal(isStandaloneSpaPath('/account/subscription'), true);
+  assert.equal(isNotFoundSpaPath('/account'), false);
+  const mcpAccountQuery = new URLSearchParams(
+    spaPathnameToSearch(
+      '/account',
+      '?hook_id=mcp_balance_low&od_origin=opengame&od_placement_id=local_app__mcp__all__media__mcp_402',
+    ),
+  );
+  assert.equal(mcpAccountQuery.get('page'), 'settings');
+  assert.equal(mcpAccountQuery.get('section'), 'account');
+  assert.equal(mcpAccountQuery.get('hook_id'), 'mcp_balance_low');
+  assert.equal(mcpAccountQuery.get('od_origin'), 'opengame');
+  assert.equal(mcpAccountQuery.get('od_placement_id'), 'local_app__mcp__all__media__mcp_402');
+  assert.equal(spaPathnameToSearch('/account/subscription'), '?page=settings&section=subscription');
+});
+
+test('only allowlisted locale and NB3 slug pairs are standalone SPA routes', () => {
+  for (const locale of [...MODEL_HUB_LOCALES, 'zh']) {
+    const path = `/${locale}/models/nano-banana-3`;
+    assert.equal(isSpaRoutePath(path), true);
+    assert.equal(isStandaloneSpaPath(path, '?session=conversation'), true);
+    assert.equal(isNotFoundSpaPath(path), false);
+    const query = new URLSearchParams(spaPathnameToSearch(path, '?prompt=hello&page=model&hub=other'));
+    assert.equal(query.get('page'), 'model-hub');
+    assert.equal(query.get('hub'), 'nano-banana-3');
+    assert.equal(query.get('prompt'), 'hello');
+  }
+  for (const path of ['/en/models/other', '/xx/models/nano-banana-3', '/zh-cn/models/nano-banana-3',
+    '/en/models/nano-banana-3/extra', '/en/models/nano-banana-3//', '/en/explore', '/en/api', '/apps/en/models/nano-banana-3']) {
+    assert.equal(isSpaRoutePath(path), false, path);
+    assert.equal(isNotFoundSpaPath(path), true, path);
+  }
+  assert.equal(spaPathnameToSearch('/models/nano-banana-3'), '?page=model&model=nano-banana-3');
+  assert.equal(spaPathnameToSearch('/model-hub/happywan'), '?page=model-hub&hub=happywan');
+});
+
+test('NB3 canonical replacement preserves the original search and hash bytes', () => {
+  const search = '?prompt=hello%20world&ref=a&ref=b&empty=&utm_source=old';
+  const hash = '#draft%2F123';
+  assert.equal(localizedModelHubRedirect('/model-hub/nano-banana-3', search, hash, 'pt-BR'),
+    `/pt-BR/models/nano-banana-3${search}${hash}`);
+  assert.equal(localizedModelHubRedirect('/models/hub/nano-banana-3', search, hash, 'en'),
+    `/en/models/nano-banana-3${search}${hash}`);
+  assert.equal(localizedModelHubRedirect('/zh/models/nano-banana-3', search, hash, 'en'),
+    `/zh-CN/models/nano-banana-3${search}${hash}`);
+  assert.equal(localizedModelHubRedirect('/model-hub/happywan', search, hash, 'en'), null);
+  assert.equal(localizedModelHubRedirect('/models/nano-banana-3', search, hash, 'en'), null);
+});
+
+test('NB3 HTML advertises canonical and reciprocal language alternates without changing other pages', () => {
+  const html = '<html lang="en"><head><title>Studio</title></head></html>';
+  const origin = 'https://studio.example.test';
+  for (const locale of MODEL_HUB_LOCALES) {
+    const localized = injectLocalizedModelHubSeo(html, `/${locale}/models/nano-banana-3`, origin);
+    assert.ok(localized.includes(`<html lang="${locale}">`));
+    assert.ok(localized.includes(`rel="canonical" href="${origin}/${locale}/models/nano-banana-3"`));
+    for (const other of MODEL_HUB_LOCALES) {
+      assert.ok(localized.includes(`rel="alternate" href="${origin}/${other}/models/nano-banana-3" hreflang="${other}"`));
+    }
+    assert.ok(localized.includes(`href="${origin}/en/models/nano-banana-3" hreflang="x-default"`));
+    assert.equal([...localized.matchAll(/hreflang=/g)].length, MODEL_HUB_LOCALES.length + 1);
+  }
+  assert.equal(injectLocalizedModelHubSeo(html, '/models/nano-banana-3', origin), html);
+  assert.equal(injectLocalizedModelHubSeo(html, '/model-hub/happywan', origin), html);
+});
+
+test('Game bookmarks preserve editor identity and leave service routes and unrelated paths untouched', () => {
+  for (const prefix of ['/game', '/studios/game']) {
+    for (const suffix of ['/app/editor/p1', '/editor/p1/']) {
+      const path = prefix + suffix;
+      assert.equal(isSpaRoutePath(path), true);
+      assert.equal(isEditorSpaPath(path), true);
+      assert.equal(isStandaloneSpaPath(path), false);
+      assert.equal(editorProjectIdFromPath(path), 'p1');
+      assert.equal(gameBookmarkRedirect(path, '?project=stale&embed=1', '#project/p1'), '/editor/p1?embed=1#project/p1');
+    }
+    for (const suffix of ['/app/unknown', '/app//explore', '/app/editor', '/app/editor/a%2Fb', '/play/a%5Cb', '/play/fail.js']) {
+      assert.equal(gameBookmarkRedirect(prefix + suffix, ''), null);
+      assert.equal(isNotFoundSpaPath(prefix + suffix), true);
+    }
+  }
+  assert.equal(isStandaloneSpaPath('/studios/game/text-to-video'), true);
+  assert.equal(isNotFoundSpaPath('/studios/game/shorts'), true);
+  for (const path of ['/game/application', '/game/app-other', '/Game/app', '/studios/gamemaker',
+    '/studios/game/shorts', '/studios/game/arcade/level', '/motion/studios/game',
+    '/share/game/lantern', ...RESERVED_BACKEND_PREFIXES.flatMap(prefix => [
+      prefix + '/gameplay', prefix + '/games/lantern/play/index.html',
+      prefix + '/games/lantern/play/.publication/locked/index.html',
+    ])]) {
+    assert.equal(gameBookmarkRedirect(path, '?id=old'), null, path);
+  }
 });

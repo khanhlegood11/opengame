@@ -14,6 +14,7 @@ import { onboardingSourceFiles } from '../shared/onboarding-templates.ts';
 import { buildGameTemplateBundles, offlineGame } from './game-template-publication.ts';
 import { resolvePublicSkillRef } from './install-public-skill.ts';
 import { resolveNodeProductId } from '../shared/product-identity.ts';
+import { localPackageManifests } from './local-package-manifest.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // GitHub serves the full showcase. npm ships the application and its technical documentation.
@@ -52,13 +53,27 @@ function rewriteGuideLinks(text, file, commit, localPaths = new Set()) {
     .replace(/(<a\b[^>]*\bhref=["'])([^"']+)(["'])/g, (_, start, target, end) => start + link(target) + end);
 }
 
+const EXACT_NPM_VERSION = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
+const EXACT_NPM_ALIAS = /^npm:((?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*)@(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/;
+
 export function checkReleaseLocks(pkg, lockfile, runtime) {
   assert.equal(lockfile.packages[''].version, pkg.version, 'npm root version differs from lockfile');
   for (const group of ['dependencies', 'devDependencies']) {
     assert.deepEqual(lockfile.packages[''][group], pkg[group], 'npm dependency declarations differ from lockfile');
     for (const [name, version] of Object.entries(pkg[group] || {})) {
-      assert.match(version, /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/, 'Pin an exact npm version: ' + name);
-      assert.equal(lockfile.packages['node_modules/' + name]?.version, version, 'Resolved npm version differs: ' + name);
+      const lockEntry = lockfile.packages['node_modules/' + name];
+      const alias = EXACT_NPM_ALIAS.exec(version);
+      if (alias) {
+        const [, targetName, targetVersion] = alias;
+        assert.equal(lockEntry?.name, targetName, 'Resolved npm package differs: ' + name);
+        assert.equal(lockEntry?.version, targetVersion, 'Resolved npm version differs: ' + name);
+      } else {
+        assert.match(version, EXACT_NPM_VERSION, 'Pin an exact npm version: ' + name);
+        if (lockEntry?.name !== undefined) {
+          assert.equal(lockEntry.name, name, 'Resolved npm package differs: ' + name);
+        }
+        assert.equal(lockEntry?.version, version, 'Resolved npm version differs: ' + name);
+      }
     }
   }
   for (const key of ['node', 'chromium', 'ffmpeg', 'hyperframes']) assert.match(runtime[key], /^\d+\.\d+\.\d+(?:\.\d+)?$/, 'Pin native runtime version: ' + key);
@@ -80,9 +95,11 @@ export async function packageNpm(output = path.join(root, 'dist/npm-local'), ver
   const explicitVersion = version !== undefined;
   if (explicitVersion) checkReleaseVersion(version);
   const templateConfig = packageTemplateConfig(templateEnvironment ?? (explicitVersion ? releaseTemplateEnvironment(version) : 'prod'), 'hosted');
-  const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
-  const lockfile = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
+  const sourcePackage = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  const sourceLock = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
   const runtime = JSON.parse(await readFile(path.join(root, 'scripts/runtime-lock.json'), 'utf8'));
+  checkReleaseLocks(sourcePackage, sourceLock, runtime);
+  const { pkg, lockfile } = await localPackageManifests(sourcePackage, sourceLock);
   checkReleaseLocks(pkg, lockfile, runtime);
   const { checkTemplateCardsBuild } = await import('./build-template-cards.mjs');
   await checkTemplateCardsBuild();
@@ -143,6 +160,15 @@ export async function packageNpm(output = path.join(root, 'dist/npm-local'), ver
       stripTypeScriptTypes(await readFile(path.join(root, 'scripts/install-public-skill.ts'), 'utf8')));
     const installerEntry = path.join(installer, 'scripts/npm-installer.mjs');
     await writeAtomic(installerEntry, (await readFile(installerEntry, 'utf8')).replace("'./install-public-skill.ts'", "'./install-public-skill.mjs'"));
+    // The installer package only ships scripts/, so the runtime environment class goes next to
+    // the scripts as generated JavaScript and their imports point at it.
+    await writeAtomic(path.join(installer, 'scripts/runtime-env.mjs'),
+      stripTypeScriptTypes(await readFile(path.join(root, 'shared/runtime-env.ts'), 'utf8')));
+    for (const name of await readdir(path.join(installer, 'scripts'))) {
+      const file = path.join(installer, 'scripts', name);
+      const source = await readFile(file, 'utf8');
+      if (source.includes("'../shared/runtime-env.ts'")) await writeAtomic(file, source.replaceAll("'../shared/runtime-env.ts'", "'./runtime-env.mjs'"));
+    }
     await chmod(path.join(installer, 'scripts/npm-installer.mjs'), 0o755);
     const installerPkg = JSON.parse(await readFile(path.join(root, 'packages/npm/package.json'), 'utf8'));
     assert.equal(installerPkg.private, true, 'Keep the source package protected; publish only an explicitly versioned artifact');

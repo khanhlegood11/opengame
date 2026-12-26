@@ -57,6 +57,7 @@ Use this when porting an OpenDesign / OpenMotion web game into a WeChat Mini Gam
 Write the ported text files into the game under `wechat-minigame/` using your active game file-write tool (see the Tool mapping table above):
 
 - `wechat-minigame/game.js` — the game code (boot + main loop).
+- `wechat-minigame/opengame-minigame-bridge.js` *(auto-generated on `preview`/`upload` when required)* — do **not** hand-author a permanent copy if the game uses `OpenDesignGameSDK` ads/storage/lifecycle; instead put `require('./opengame-minigame-bridge.js');` at the top of `wechat-minigame/game.js` (and keep a minimal stub or guard during local `mock-wx-test.js` if needed). Every `preview` and `upload` call detects that `require('./opengame-minigame-bridge.js')` (or `'./opengame-minigame-bridge'`) and regenerates/overwrites `wechat-minigame/opengame-minigame-bridge.js` backed by `wx.*`. Minimal ports that do not `require` it stay completely untouched.
 - `wechat-minigame/images/`, `wechat-minigame/audio/` … — compressed asset files, and subpackage folders when the assets exceed the main-package budget (see Package size).
 - `wechat-minigame/game.json` — `{"deviceOrientation":"portrait"}` (or `"landscape"` for a landscape game).
 - `wechat-minigame/project.config.json` — `{"appid":"touristappid","compileType":"game","projectname":"<ascii-slug>","setting":{"es6":true,"minified":true}}`. The local service supplies the real AppID at upload time.
@@ -82,7 +83,9 @@ The local service measures the main package without declared subpackage roots, `
 - **Input:** `wx.onTouchStart` (and `wx.onTouchEnd` / `wx.onTouchMove` when the game needs them). Map keyboard controls to on-canvas touch controls.
 - **Size:** `wx.getSystemInfoSync()` windowWidth / windowHeight and pixelRatio; scale the canvas by pixelRatio.
 - **Safe area:** read `wx.getMenuButtonBoundingClientRect()` and keep the HUD below the capsule button in the top-right corner.
-- **Storage:** `wx.getStorageSync` / `wx.setStorageSync` for best score and settings (same keys as the web game).
+- **Storage & Ads (`OpenDesignGameSDK`):** Use `wx.getStorageSync` / `wx.setStorageSync` for minimal ports. When the game integrates cross-platform `OpenDesignGameSDK` ads, storage, lifecycle, or device hooks, either:
+  1. Add `require('./opengame-minigame-bridge.js');` at the top of `wechat-minigame/game.js` so `preview` / `upload` auto-generates (and overwrites on each run) `wechat-minigame/opengame-minigame-bridge.js` mounted on `GameGlobal.OpenDesignGameSDK` — pass ad unit IDs via `preview`/`upload` parameters (`rewardedUnitId`, `interstitialUnitId`, `bannerUnitId`, or per-placement `adUnits` map, which are persisted to `publish/ads-config.json` as `{ version: 1, platform: "wechat", placements, defaults }`), never inside `game.json` or `wechat-minigame/` source; or
+  2. Bundle `@opendesignai/game-sdk` (or `dist/umd/opengame-sdk.min.js`) directly for custom/standalone builds.
 - **Audio:** `wx.createWebAudioContext()` when available; stay silent when it is not.
 - **Images:** `wx.createImage()` with files under `wechat-minigame/images/` (or a subpackage folder), compressed as in Package size; draw simple shapes in code instead of shipping them as images.
 - **Same game:** keep rules, numbers, colors, copy and win/lose/restart exactly as in the web game.
@@ -92,7 +95,7 @@ The local service measures the main package without declared subpackage roots, `
 
 `wechat-minigame/mock-wx-test.js` builds a minimal `wx` stub in Node (a fake 2D context recording draw calls, triggerable touch handlers, and in-memory storage), loads `game.js`, simulates start and three taps, and asserts: no exception, score or state changed, and storage was written. Run `node wechat-minigame/mock-wx-test.js`; the port is complete only when it passes.
 
-When it passes, write `wechat-minigame/port-report.json` last: `{"smokeTest":"passed","runId":"<run id from the request, if given>","output":"<the test's last output line>","files":[{"path":"game.js","bytes":12345}]}`. Never write it before the test passes.
+When it passes, write `wechat-minigame/port-report.json` last: `{"smokeTest":"passed","runId":"<run id from the request, if given>","output":"<the test's last output line>","files":[{"path":"game.js","bytes":12345},{"path":"game.json","bytes":678}]}`. Include exact byte sizes for every ported code and config file exercised by the smoke test (e.g., `game.js`, `game.json`, and any required helper modules)—only files listed in `files` are freshness-checked before preview/upload, while unlisted files are not verified for post-test edits. Never write it before the test passes.
 
 Writing files strictly under `wechat-minigame/` preserves the web game's existing `ready` or `published` lifecycle status without hiding the web preview. Never set status to `building` during a port; only restore status if you also edited web-game files outside `wechat-minigame/` and re-verified them.
 

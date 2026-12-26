@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18n';
 import { MotionIcon } from './icons';
 import { reportSkillCardOpened } from './pageTracking';
+import { rememberActiveTemplateAttribution } from './entitlementAttribution';
 import { SkillMedia } from './SkillMedia';
 import type { MotionSkill } from './skillCatalog';
 import styles from './BlackFridaySkillCarousel.module.css';
@@ -48,7 +49,7 @@ export function BlackFridaySkillCarousel({ skills, previewsEnabled, onOpenSkill 
     return () => window.clearTimeout(timer);
   }, [playing, hovered, focused, next, skills.length]);
 
-  return <section className={styles.carousel} aria-label={t('Black Friday Skills')}
+  return <section className={styles.carousel} aria-label={t('Sale promo Skills')}
     onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
     onFocus={() => setFocused(true)} onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
@@ -59,7 +60,7 @@ export function BlackFridaySkillCarousel({ skills, previewsEnabled, onOpenSkill 
       setIndex(event.key === 'ArrowLeft' ? previous : next);
     }}>
     <div className={styles.toolbar}>
-      <h2 className={styles.title}>{t('Black Friday Skills')}</h2>
+      <h2 className={styles.title}>{t('Sale promo Skills')}</h2>
       {skills.length > 1 && <div className={styles.indicators}>
         {skills.map((skill, position) => <Button variant="plain" key={skill.id} type="button" aria-label={t(skill.title)}
           aria-current={index === position ? 'true' : undefined} onClick={() => setIndex(position)}><span /></Button>)}
@@ -73,6 +74,7 @@ export function BlackFridaySkillCarousel({ skills, previewsEnabled, onOpenSkill 
         return <Button variant="plain" key={skill.id} type="button" className={`om-button om-gallery-cover ${styles.slide}`} data-carousel-position={placement}
           aria-label={t(skill.title)} aria-describedby={selected ? descriptionId : undefined} onClick={event => {
             if (!selected) { setIndex(position); return; }
+            rememberActiveTemplateAttribution({ skillId: skill.id, hookOrigin: 'skill_open' });
             reportSkillCardOpened(skill, position + 1, undefined, 'black_friday');
             onOpenSkill(skill.id, event.currentTarget);
           }}>

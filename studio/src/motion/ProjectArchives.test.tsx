@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createPublicBase, renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
 import { useProjectArchives, ProjectArchiveMenu } from './ProjectArchives';
 import { motionApi, type useWorkspace } from './useWorkspace';
 import { I18nProvider } from '../i18n/I18n';
@@ -28,10 +29,35 @@ beforeEach(async () => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
+it.each([null, '/studio', '/studio/_api/site'])('downloads the archive with API prefix %s', async apiPrefix => {
+  const downloadUrl = 'https://motion.example.test/motion-api/project-archives/archive/file';
+  if (apiPrefix) {
+    const base = createPublicBase({ origin: location.origin, pagePrefix: '/studio', apiPrefix,
+      authPrefix: '/studio', assetPrefix: '/studio-assets/game/build' })!;
+    document.head.insertAdjacentHTML('beforeend', renderPublicBaseMeta(base));
+    resetPublicBaseCache();
+  }
+  try {
+    vi.mocked(motionApi).mockResolvedValueOnce({ archiveId: 'archive', downloadUrl, filename: 'film.zip', projects: [] });
+    const links: string[] = [];
+    vi.mocked(HTMLAnchorElement.prototype.click).mockImplementation(function (this: HTMLAnchorElement) {
+      links.push(this.href);
+    });
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Actions for First film"]')!.click());
+    await act(async () => menuItem('Export project').click());
+    await act(async () => button('Download').click());
+    const expected = apiPrefix ? location.origin + apiPrefix + new URL(downloadUrl).pathname : downloadUrl;
+    expect(links).toEqual([expected, expected]);
+  } finally {
+    document.querySelector('meta[name="od-public-base"]')?.remove();
+    resetPublicBaseCache();
+  }
+});
+
 it('lists projects and waits for pending saves before exporting all through the shared tool', async () => {
   let saved!: () => void;
   save.mockImplementationOnce(() => new Promise<void>(resolve => { saved = resolve; }));
-  vi.mocked(motionApi).mockResolvedValue({ downloadUrl: '/motion-api/project-archives/archive/file', filename: 'projects.zip', projects: [] });
+  vi.mocked(motionApi).mockResolvedValue({ downloadUrl: 'https://motion.example.test/motion-api/project-archives/archive/file', filename: 'projects.zip', projects: [] });
   await act(async () => button('Manage').click());
   expect(document.querySelector('[role=dialog]')?.textContent).toContain('Second film');
   await act(async () => button('Export all projects').click());
@@ -57,8 +83,8 @@ it('exports the selected project from an opened menu and retries with the same r
   expect(JSON.parse(vi.mocked(motionApi).mock.calls[1][1]!.body as string)).toEqual(first);
 });
 
-it('uploads ZIP bytes, refreshes the project list and never automatically opens imported projects', async () => {
-  vi.mocked(motionApi).mockResolvedValue({ projects: [{ projectId: 'new' }] });
+it('uploads ZIP bytes and reads the imported result without opening the new project', async () => {
+  vi.mocked(motionApi).mockResolvedValue({ imported: [{ projectId: 'new' }] });
   const input = document.querySelector<HTMLInputElement>('input[type=file]')!;
   const file = new File(['zip bytes'], 'shared.zip', { type: 'application/zip' });
   Object.defineProperty(input, 'files', { configurable: true, value: [file] });

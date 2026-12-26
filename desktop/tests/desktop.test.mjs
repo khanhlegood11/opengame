@@ -96,7 +96,8 @@ test('resolveDesktopChrome computes safe insets across macOS, Windows, and Linux
   const linuxCustom = resolveDesktopChrome({ platform: 'linux', fullscreen: false });
   assert.equal(linuxCustom.titleBarStyle, 'custom');
   assert.equal(linuxCustom.customWindowControls, true);
-  assert.equal(linuxCustom.insetRight, 132);
+  assert.equal(linuxCustom.insetRight, 0);
+  assert.equal(linuxCustom.safeTop, 46);
 
   const linuxNative = resolveDesktopChrome({ platform: 'linux', linuxCustomTitleBar: false });
   assert.equal(linuxNative.titleBarStyle, 'native');
@@ -433,17 +434,17 @@ test('buildDesktopMenuTemplate wires Check Updates, Export Logs, Report Issue, a
     assert.ok(findLabel('Check for Updates'), `Missing updates menu on ${platform}`);
     assert.ok(findLabel('Export Diagnostic Logs'), `Missing export logs menu on ${platform}`);
     assert.ok(findLabel('Report an Issue'), `Missing report issue menu on ${platform}`);
-    assert.equal(findLabel('Feishu'), undefined, `Unexpected Feishu community menu on ${platform}`);
+    assert.ok(findLabel('Feishu'), `Missing Feishu community menu on ${platform}`);
     assert.ok(findLabel('Discord'), `Missing Discord community menu on ${platform}`);
 
     findLabel('Check for Updates')?.click?.({}, undefined, {});
     findLabel('Export Diagnostic Logs')?.click?.({}, undefined, {});
-    findLabel('Discord')?.click?.({}, undefined, {});
+    findLabel('Feishu')?.click?.({}, undefined, {});
     findLabel('Report an Issue')?.click?.({}, undefined, {});
     findLabel('Documentation')?.click?.({}, undefined, {});
     findLabel("What's New")?.click?.({}, undefined, {});
 
-    assert.deepEqual(actions, ['check-updates', 'export-logs', 'join-community-discord']);
+    assert.deepEqual(actions, ['check-updates', 'export-logs', 'join-community-feishu']);
     assert.deepEqual(urls, [REPORT_ISSUE_URL, DOCS_URL, RELEASES_URL]);
   }
 
@@ -629,6 +630,7 @@ test('splash.html contains retry, log export, and WebGL disposal controls and st
     writeFileSync(path.join(fakeRepo, 'studio', 'build', 'index.html'), '<html></html>');
     writeFileSync(path.join(fakeRepo, 'studio', 'build', 'editor-assets', 'app.js'), 'console.log(1);\n');
     writeFileSync(path.join(fakeRepo, 'studio', 'build', 'editor-assets', 'app.js.map'), '{"version":3}');
+    writeFileSync(path.join(fakeRepo, 'studio', 'build', 'editor-assets', 'epm-animated-ui-kit.webm'), 'hosted-only');
     writeFileSync(path.join(fakeRepo, 'shared', 'sample.ts'), 'export const x = 1;\n');
     writeFileSync(path.join(fakeRepo, 'shared', 'sample.test.ts'), 'export const skip = true;\n');
     mkdirSync(path.join(fakeRepo, '.git', 'refs', 'heads'), { recursive: true });
@@ -649,6 +651,7 @@ test('splash.html contains retry, log export, and WebGL disposal controls and st
     assert.ok(existsSync(path.join(staged.targetDir, 'studio', 'build', 'index.html')));
     assert.ok(existsSync(path.join(staged.targetDir, 'studio', 'build', 'editor-assets', 'app.js')));
     assert.equal(existsSync(path.join(staged.targetDir, 'studio', 'build', 'editor-assets', 'app.js.map')), false);
+    assert.equal(existsSync(path.join(staged.targetDir, 'studio', 'build', 'editor-assets', 'epm-animated-ui-kit.webm')), false);
     assert.ok(existsSync(path.join(staged.targetDir, 'shared', 'sample.ts')));
     assert.equal(existsSync(path.join(staged.targetDir, 'shared', 'sample.test.ts')), false);
     const stagedBuildInfo = JSON.parse(readFileSync(path.join(staged.targetDir, 'shared', 'build-info.json'), 'utf8'));
@@ -741,7 +744,7 @@ test('resolveSidecarRuntimeBinary uses LSUIElement Helper on macOS to prevent du
     resolveSidecarRuntimeBinary({
       platform: 'darwin',
       execPath: packagedExec,
-      env: { MOTION_NODE_BINARY: '/usr/local/bin/node' },
+      env: { APP_NODE_BINARY: '/usr/local/bin/node' },
       exists: () => true,
     }),
     '/usr/local/bin/node',
@@ -765,7 +768,9 @@ function resolveLocalModule(repoRoot, fromRelPath, specifier) {
 }
 
 function collectTransitiveLocalImports(repoRoot, entrypoints) {
-  const importRe = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+)['"]|import\(\s*['"](\.[^'"]+)['"]\s*\)/g;
+  // Type stripping erases declaration-level `import type` / `export type`, so those need not be staged.
+  // Inline `import { type A } from` still loads its module and is followed.
+  const importRe = /(?:import|export)\s+(?!type[\s{])(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+)['"]|import\(\s*['"](\.[^'"]+)['"]\s*\)/g;
   const visited = new Set();
   const queue = [...entrypoints];
   while (queue.length > 0) {

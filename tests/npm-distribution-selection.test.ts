@@ -13,6 +13,13 @@ test('platform export ships its shared prompt and user guide in both profiles', 
     assert.deepEqual(await distributionFiles(profile, file => expected.includes(file)), expected);
   }
 });
+
+test('game asset manifest scanner and semantic preservation guard ship via directory walk in all profiles', async () => {
+  const expected = ['gateway/publish-asset-refs.ts', 'shared/change-preservation.ts'];
+  for (const profile of ['phase1', 'legacy', 'opendesign']) {
+    assert.deepEqual(await distributionFiles(profile, file => expected.includes(file)), expected);
+  }
+});
 import { prepareInlineOnboarding, publishInlineOnboarding } from '../scripts/inline-onboarding.mjs';
 import { runFile } from '../scripts/runtime-assets.mjs';
 
@@ -63,8 +70,9 @@ test('packaged onboarding prepares and publishes real cards from the allowlist w
   const directory = await mkdtemp(path.join(tmpdir(), 'om-packaged-onboarding-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const runtimeFiles = new Set(['package.json', 'template-library.ts', 'hyperframes.ts',
-    'shared/export-spec.ts', 'shared/mcp-template-recommendations.ts', 'shared/onboarding-templates.ts', 'shared/kernel-mode.ts', 'shared/tool-input-error.ts', ...onboardingSourceFiles,
-    'scripts/inline-onboarding.mjs', 'scripts/runtime-assets.mjs', 'scripts/onboarding-catalog.ts',
+    'shared/motion-starter-projects.ts', 'shared/motion-starter-projects.json',
+    'shared/export-spec.ts', 'shared/runtime-env.ts', 'shared/mcp-template-recommendations.ts', 'shared/onboarding-templates.ts', 'shared/kernel-mode.ts', 'shared/tool-input-error.ts', ...onboardingSourceFiles,
+    'scripts/inline-onboarding.mjs', 'shared/inline-onboarding-renderer.ts', 'scripts/runtime-assets.mjs', 'scripts/onboarding-catalog.ts',
     'shared/template-config.ts', 'shared/template-config.json']);
   for (const profile of ['phase1', 'legacy']) {
     const installedRoot = path.join(directory, profile);
@@ -123,6 +131,7 @@ test('packaged community showcase module resolves more-games and briefs without 
     'shared/community-more-games.json',
     'shared/community-game-briefs.json',
     'shared/game-contract.ts',
+    'shared/tool-input-error.ts',
   ];
   for (const profile of ['phase1', 'legacy']) {
     const installedRoot = path.join(directory, profile);
@@ -170,5 +179,15 @@ test('local-only maintainer material is recognised and never selected for distri
     const selected = await distributionFiles(profile, file => isLocalOnlyPath(file) || file === 'AGENTS.md');
     assert.deepEqual(selected, ['AGENTS.md'], profile + ' must still ship the shared agent entry');
     for (const file of selected) assert.equal(isLocalOnlyPath(file), false, 'Local-only material selected: ' + file);
+  }
+});
+
+test('design system verification audit ships in all distribution profiles', async () => {
+  const required = ['design-projects.ts', 'shared/design-system-audit.ts'];
+  for (const profile of ['phase1', 'legacy', 'opendesign']) {
+    assert.deepEqual(
+      await distributionFiles(profile, file => required.includes(file)),
+      [...required].sort(),
+    );
   }
 });
